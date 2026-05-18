@@ -1,0 +1,1 @@
+ALTER TABLE print_templates ADD COLUMN logo_height INTEGER NOT NULL DEFAULT 12;

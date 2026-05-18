@@ -1,0 +1,23 @@
+{
+  "name": "ready-mix-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "dev": "pnpm rebuild:electron && pnpm --filter @ready-mix/desktop dev",
+    "build": "pnpm -r build",
+    "desktop:dev": "pnpm rebuild:electron && pnpm --filter @ready-mix/desktop dev",
+    "desktop:build": "pnpm --filter @ready-mix/desktop build",
+    "desktop:pack": "pnpm --filter @ready-mix/desktop pack:dir",
+    "desktop:dist": "pnpm --filter @ready-mix/desktop dist",
+    "rebuild:node": "pnpm --filter @ready-mix/desktop rebuild:node-native",
+    "rebuild:electron": "pnpm --filter @ready-mix/desktop rebuild:native",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @ready-mix/domain test && pnpm --filter @ready-mix/db test && pnpm --filter @ready-mix/desktop test",
+    "seed": "pnpm rebuild:node && pnpm --filter @ready-mix/db seed && pnpm rebuild:electron"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  }
+}

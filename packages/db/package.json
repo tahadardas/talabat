@@ -1,0 +1,26 @@
+{
+  "name": "@ready-mix/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "seed": "tsx src/seed/run.ts"
+  },
+  "dependencies": {
+    "@ready-mix/domain": "workspace:*",
+    "@ready-mix/shared": "workspace:*",
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^12.5.0",
+    "drizzle-orm": "^0.45.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "tsx": "^4.21.0",
+    "vitest": "^4.0.14"
+  }
+}
