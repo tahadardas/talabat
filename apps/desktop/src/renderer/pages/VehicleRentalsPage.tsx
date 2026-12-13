@@ -1,12 +1,17 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, Plus, Trash2, Printer, X, FileText } from "lucide-react";
+import { FileText, RefreshCw, Plus, Trash2, Printer, X } from "lucide-react";
+import defaultBrandLogoUrl from "../assets/ready-mix-logo.png?inline";
 import { DataTable } from "../components/DataTable";
+import { FilterPanel } from "../components/FilterPanel";
 import { Button, Field, Input, Select, PageTitle, StatCard, Modal } from "../components/ui";
 import { invokeApi } from "../lib/api";
+import { buildLeasedOutStatementHtml } from "../lib/printDocuments";
 import { useAuth } from "../lib/auth";
 import type { BootstrapData, LeasedOutTicketDetailsRow } from "../lib/types";
+import { useToast } from "../components/ToastProvider";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 
 const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -20,6 +25,7 @@ interface LeasedOutFilters {
 export function VehicleRentalsPage(): JSX.Element {
   const auth = useAuth();
   const queryClient = useQueryClient();
+  const toast = useToast();
 
   const [filters, setFilters] = useState<LeasedOutFilters>({
     fromDate: todayStr,
@@ -30,6 +36,9 @@ export function VehicleRentalsPage(): JSX.Element {
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [printingReport, setPrintingReport] = useState(false);
+  const [exportingReport, setExportingReport] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; ticketNo: number } | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
 
   // New ticket state
   const [newTicket, setNewTicket] = useState({
@@ -67,6 +76,7 @@ export function VehicleRentalsPage(): JSX.Element {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["leased-out-tickets"] });
       setIsCreateOpen(false);
+      toast.showToast("تم حفظ إيصال التأجير بنجاح.", "success");
       setNewTicket({
         ticketDate: todayStr,
         vehicleId: "",
@@ -77,22 +87,24 @@ export function VehicleRentalsPage(): JSX.Element {
       });
     },
     onError: (err: any) => {
-      alert(err.message || "فشلت عملية حفظ الإيصال.");
+      toast.showToast(err.message || "فشلت عملية حفظ الإيصال.", "error");
     }
   });
 
   const deleteTicketMutation = useMutation({
-    mutationFn: (id: string) => invokeApi("leased_out.delete", auth.token ?? undefined, id),
+    mutationFn: (request: { id: string; reason: string }) => invokeApi("leased_out.delete", auth.token ?? undefined, request),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["leased-out-tickets"] });
+      setDeleteTarget(null);
+      setDeleteReason("");
+      toast.showToast("تم حذف إيصال التأجير بنجاح.", "success");
     },
     onError: (err: any) => {
-      alert(err.message || "فشلت عملية حذف الإيصال.");
+      toast.showToast(err.message || "فشلت عملية حذف الإيصال.", "error");
     }
   });
 
   const tickets = ticketsQuery.data ?? [];
-  const customers = bootstrap.data?.customers ?? [];
   const ownedVehicles = useMemo(
     () => (bootstrap.data?.vehicles ?? []).filter((v) => v.ownership === "owned"),
     [bootstrap.data?.vehicles]
@@ -110,20 +122,18 @@ export function VehicleRentalsPage(): JSX.Element {
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTicket.vehicleId) {
-      alert("يرجى اختيار السيارة أو المضخة.");
+      toast.showToast("يرجى اختيار السيارة أو المضخة.", "warning");
       return;
     }
     if (!newTicket.customerName.trim()) {
-      alert("يرجى كتابة اسم مجبل الخرسانة / الجهة المستأجرة.");
+      toast.showToast("يرجى كتابة اسم مجبل الخرسانة / الجهة المستأجرة.", "warning");
       return;
     }
     createTicketMutation.mutate(newTicket);
   };
 
   const handleDelete = (id: string, ticketNo: number) => {
-    if (confirm(`هل أنت متأكد من رغبتك في حذف إيصال التأجير رقم ${ticketNo}؟`)) {
-      deleteTicketMutation.mutate(id);
-    }
+    setDeleteTarget({ id, ticketNo });
   };
 
   const handleClearFilters = () => {
@@ -138,240 +148,58 @@ export function VehicleRentalsPage(): JSX.Element {
   const printStatement = async () => {
     const settings = bootstrap.data?.settings;
     if (!settings) {
-      alert("إعدادات الشركة غير متوفرة لطباعة التقرير.");
+      toast.showToast("إعدادات الشركة غير متوفرة لطباعة التقرير.", "error");
       return;
     }
+
     setPrintingReport(true);
     try {
-      const html = `
-<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="UTF-8">
-  <title>كشف تشغيل وتأجير الآليات للغير</title>
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
-    @page {
-      size: A4 portrait;
-      margin: 15mm 10mm 15mm 10mm;
-    }
-    body {
-      direction: rtl;
-      font-family: 'Cairo', "Segoe UI", Tahoma, sans-serif;
-      color: #000;
-      background: #fff;
-      margin: 0;
-      padding: 0;
-      font-size: 11px;
-      line-height: 1.4;
-    }
-    .receipt-header-grid {
-      display: grid;
-      grid-template-columns: 1.25fr 1fr 1.25fr;
-      align-items: flex-start;
-      border-bottom: 2.5px solid #000;
-      padding-bottom: 4mm;
-      margin-bottom: 6mm;
-      gap: 4mm;
-    }
-    .header-col {
-      display: flex;
-      flex-direction: column;
-    }
-    .header-right {
-      text-align: right;
-    }
-    .header-middle {
-      text-align: center;
-      align-items: center;
-    }
-    .header-left {
-      text-align: left;
-      direction: ltr;
-    }
-    .company-title {
-      font-weight: 800;
-      font-size: 15px;
-      margin-bottom: 1.5mm;
-    }
-    .company-sub {
-      font-weight: 700;
-      font-size: 11px;
-      margin-bottom: 1.5mm;
-    }
-    .company-desc {
-      font-size: 10px;
-    }
-    .logo-wrapper {
-      margin-bottom: 2mm;
-    }
-    .logo-image {
-      height: 15mm;
-      max-height: 15mm;
-      object-fit: contain;
-    }
-    .title-ar {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 800;
-    }
-    .title-en {
-      margin: 1px 0 0 0;
-      font-size: 10.5px;
-      font-weight: 700;
-    }
-    .info-container {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 4mm;
-      margin-bottom: 6mm;
-      font-size: 12px;
-      font-weight: 700;
-    }
-    .summary-cards {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 3mm;
-      margin-bottom: 6mm;
-    }
-    .summary-card {
-      border: 1px solid #000;
-      padding: 2mm;
-      text-align: center;
-      border-radius: 4px;
-    }
-    .data-table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 8mm;
-    }
-    .data-table th, .data-table td {
-      border: 1px solid #000;
-      padding: 3mm 2mm;
-      text-align: center;
-      font-weight: 700;
-    }
-    .data-table th {
-      background: #f5f5f5;
-    }
-    .divider {
-      border: 0;
-      border-top: 3.5px solid #000;
-      margin: 8mm 0 10mm 0;
-    }
-    .signatures-section {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 0 10mm;
-    }
-    .signature-col {
-      width: 30%;
-      text-align: center;
-      font-weight: 800;
-      font-size: 13px;
-    }
-  </style>
-</head>
-<body>
-  <div class="receipt-header-grid">
-    <div class="header-col header-right">
-      <div class="company-title">${settings.companyNameAr}</div>
-      <div class="company-sub">بيتون مجبول - مواد بناء</div>
-      <div class="company-desc">هاتف: ${settings.phone}</div>
-      <div class="company-desc">جوال: ${settings.mobile}</div>
-      <div class="company-desc">${settings.address}</div>
-    </div>
-    <div class="header-col header-middle">
-      <div class="logo-wrapper">
-        <img class="logo-image" src="file:///${settings.logoPath.replace(/\\/g, "/")}" alt="Logo" />
-      </div>
-      <h1 class="title-ar">كشف تشغيل وتأجير الآليات للغير</h1>
-      <h2 class="title-en">Leased Out Equipment Statement</h2>
-    </div>
-    <div class="header-col header-left">
-      <div class="company-title">${settings.companyNameEn}</div>
-      <div class="company-sub">Ready Mix Concrete</div>
-      <div class="company-desc">Tel: ${settings.phone}</div>
-      <div class="company-desc">Mob: ${settings.mobile}</div>
-      <div class="company-desc">${settings.address}</div>
-    </div>
-  </div>
-
-  <div class="info-container">
-    <div>تاريخ الاستخراج : ${new Date().toLocaleDateString("ar-SY")}</div>
-    <div style="text-align: left;">الفترة : من ${filters.fromDate} إلى ${filters.toDate}</div>
-  </div>
-
-  <div class="summary-cards">
-    <div class="summary-card" style="background-color: #f0fdf4;">
-      <div style="font-size: 9px; font-weight: 700; color: #166534;">عدد الإيصالات</div>
-      <div style="font-size: 14px; font-weight: 800; color: #15803d; margin-top: 1mm;">${stats.totalLeases} إيصال</div>
-    </div>
-    <div class="summary-card" style="background-color: #fffbeb;">
-      <div style="font-size: 9px; font-weight: 700; color: #92400e;">إجمالي الكميات م3</div>
-      <div style="font-size: 14px; font-weight: 800; color: #b45309; margin-top: 1mm;">${stats.totalQty.toLocaleString("ar-SY")} م3</div>
-    </div>
-    <div class="summary-card" style="background-color: #fff7ed;">
-      <div style="font-size: 9px; font-weight: 700; color: #9a3412;">المازوت المستهلك</div>
-      <div style="font-size: 14px; font-weight: 800; color: #c2410c; margin-top: 1mm;">${stats.totalFuel.toLocaleString("ar-SY")} لتر</div>
-    </div>
-    <div class="summary-card" style="background-color: #fef2f2;">
-      <div style="font-size: 9px; font-weight: 700; color: #991b1b;">معدل الاستهلاك (لتر/م3)</div>
-      <div style="font-size: 14px; font-weight: 800; color: #b91c1c; margin-top: 1mm;">${stats.fuelRatio.toFixed(2)} لتر/م3</div>
-    </div>
-  </div>
-
-  <table class="data-table">
-    <thead>
-      <tr>
-        <th style="width: 10%;">الإيصال</th>
-        <th style="width: 15%;">التاريخ</th>
-        <th style="width: 15%;">رقم الآلية</th>
-        <th style="width: 15%;">رقم اللوحة</th>
-        <th style="width: 20%;">الجهة المستأجرة</th>
-        <th style="width: 12%;">الكمية م3</th>
-        <th style="width: 13%;">المازوت (لتر)</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${
-        tickets.length === 0
-          ? `<tr><td colspan="7">لا توجد إيصالات تأجير للغير مسجلة للفترة المحددة</td></tr>`
-          : tickets
-              .map(
-                (t) => `
-        <tr>
-          <td style="font-weight: 800;">${t.ticketNo}</td>
-          <td>${t.ticketDate}</td>
-          <td style="font-weight: 800;">${t.vehicleNo}</td>
-          <td>${t.plateNo}</td>
-          <td>${t.customerName}</td>
-          <td style="font-weight: 800;">${t.deliveredQuantityM3.toLocaleString("ar-SY")} م3</td>
-          <td style="font-weight: 800;">${t.fuelConsumedLiters.toLocaleString("ar-SY")} لتر</td>
-        </tr>
-      `
-              )
-              .join("")
-      }
-    </tbody>
-  </table>
-
-  <hr class="divider" />
-
-  <div class="signatures-section">
-    <div class="signature-col">توقيع مسؤول الحركة</div>
-    <div class="signature-col">توقيع المحاسب المالي</div>
-    <div class="signature-col">توقيع المدير العام</div>
-  </div>
-</body>
-</html>
-      `;
-      await invokeApi("print.html", auth.token ?? undefined, { html });
-    } catch (err) {
-      alert((err as Error).message);
+      const html = buildLeasedOutStatementHtml({
+        settings,
+        tickets,
+        filters,
+        fallbackLogoSource: defaultBrandLogoUrl
+      });
+      await invokeApi("print.html", auth.token ?? undefined, {
+        html,
+        pageSize: "A4",
+        orientation: "portrait",
+        marginMm: 10,
+        silent: false
+      });
+    } catch (error) {
+      toast.showToast((error as Error).message, "error");
     } finally {
       setPrintingReport(false);
+    }
+  };
+
+  const exportStatementPdf = async () => {
+    const settings = bootstrap.data?.settings;
+    if (!settings) {
+      toast.showToast("إعدادات الشركة غير متوفرة لتصدير التقرير.", "error");
+      return;
+    }
+
+    setExportingReport(true);
+    try {
+      const html = buildLeasedOutStatementHtml({
+        settings,
+        tickets,
+        filters,
+        fallbackLogoSource: defaultBrandLogoUrl
+      });
+      await invokeApi("print.exportPdf", auth.token ?? undefined, {
+        html,
+        defaultFileName: `leased-out-${filters.fromDate}-${filters.toDate}.pdf`,
+        pageSize: "A4",
+        orientation: "portrait",
+        marginMm: 10
+      });
+    } catch (error) {
+      toast.showToast((error as Error).message, "error");
+    } finally {
+      setExportingReport(false);
     }
   };
 
@@ -404,7 +232,7 @@ export function VehicleRentalsPage(): JSX.Element {
       header: "الكمية م3",
       cell: ({ row }) => (
         <span className="font-bold text-emerald-600">
-          {row.original.deliveredQuantityM3.toLocaleString("ar-SY")} م3
+          {row.original.deliveredQuantityM3.toLocaleString("en-US")} م3
         </span>
       )
     },
@@ -412,7 +240,7 @@ export function VehicleRentalsPage(): JSX.Element {
       header: "المازوت المستهلك",
       cell: ({ row }) => (
         <span className="font-bold text-amber-600">
-          {row.original.fuelConsumedLiters.toLocaleString("ar-SY")} لتر
+          {row.original.fuelConsumedLiters.toLocaleString("en-US")} لتر
         </span>
       )
     },
@@ -423,15 +251,17 @@ export function VehicleRentalsPage(): JSX.Element {
     {
       header: "الإجراءات",
       cell: ({ row }) => (
-        <Button
-          type="button"
-          variant="danger"
-          className="h-8 w-8 p-0"
-          onClick={() => handleDelete(row.original.id, row.original.ticketNo)}
-          title="حذف"
-        >
-          <Trash2 size={14} />
-        </Button>
+        auth.has("vehicles.edit") ? (
+          <Button
+            type="button"
+            variant="danger"
+            className="h-8 w-8 p-0"
+            onClick={() => handleDelete(row.original.id, row.original.ticketNo)}
+            title="حذف"
+          >
+            <Trash2 size={14} />
+          </Button>
+        ) : null
       )
     }
   ];
@@ -451,21 +281,36 @@ export function VehicleRentalsPage(): JSX.Element {
               <RefreshCw size={16} className={ticketsQuery.isFetching ? "animate-spin" : ""} />
               تحديث
             </Button>
-            <Button type="button" variant="secondary" onClick={printStatement} loading={printingReport}>
-              <Printer size={16} />
-              طباعة كشف
-            </Button>
-            <Button type="button" variant="primary" onClick={() => setIsCreateOpen(true)}>
-              <Plus size={16} />
-              تسجيل إيصال تأجير
-            </Button>
+            {auth.has("reports.print") && (
+              <Button type="button" variant="secondary" onClick={printStatement} loading={printingReport}>
+                <Printer size={16} />
+                طباعة كشف
+              </Button>
+            )}
+            {auth.has("reports.export_pdf") && (
+              <Button type="button" variant="secondary" onClick={exportStatementPdf} loading={exportingReport}>
+                <FileText size={16} />
+                PDF
+              </Button>
+            )}
+            {auth.has("vehicles.edit") && (
+              <Button type="button" variant="primary" onClick={() => setIsCreateOpen(true)}>
+                <Plus size={16} />
+                تسجيل إيصال تأجير
+              </Button>
+            )}
           </div>
         }
       />
 
       {/* Filter panel */}
-      <section className="rounded-xl border border-line bg-white p-4 shadow-sm">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-4 items-end">
+      <FilterPanel
+        className="rounded-xl border border-line bg-white shadow-sm"
+        filtersActive={Boolean(
+          filters.vehicleId || filters.customerName || filters.fromDate !== todayStr || filters.toDate !== todayStr
+        )}
+      >
+        <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <Field label="من تاريخ">
             <Input
               type="date"
@@ -507,13 +352,11 @@ export function VehicleRentalsPage(): JSX.Element {
             </Button>
           </div>
         </div>
-      </section>
-
-      {/* Quick stats grid */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+      </FilterPanel>
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard title="إجمالي عدد الإيصالات" value={`${stats.totalLeases} إيصال`} />
-        <StatCard title="إجمالي الكميات المنقولة م3" value={`${stats.totalQty.toLocaleString("ar-SY")} م3`} />
-        <StatCard title="إجمالي المازوت المستهلك" value={`${stats.totalFuel.toLocaleString("ar-SY")} لتر`} />
+        <StatCard title="إجمالي الكميات المنقولة م3" value={`${stats.totalQty.toLocaleString("en-US")} م3`} />
+        <StatCard title="إجمالي المازوت المستهلك" value={`${stats.totalFuel.toLocaleString("en-US")} لتر`} />
         <StatCard title="معدل استهلاك المازوت" value={`${stats.fuelRatio.toFixed(2)} لتر/م3`} />
       </section>
 
@@ -570,6 +413,7 @@ export function VehicleRentalsPage(): JSX.Element {
               <Input
                 type="number"
                 step="0.01"
+                min="0"
                 placeholder="اتركه فارغاً أو اكتب الكمية..."
                 value={newTicket.deliveredQuantityM3}
                 onChange={(e) => setNewTicket({ ...newTicket, deliveredQuantityM3: e.target.value })}
@@ -579,6 +423,7 @@ export function VehicleRentalsPage(): JSX.Element {
               <Input
                 type="number"
                 step="0.01"
+                min="0"
                 placeholder="اتركه فارغاً أو اكتب كمية المازوت..."
                 value={newTicket.fuelConsumedLiters}
                 onChange={(e) => setNewTicket({ ...newTicket, fuelConsumedLiters: e.target.value })}
@@ -605,6 +450,28 @@ export function VehicleRentalsPage(): JSX.Element {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="حذف إيصال التأجير"
+        message={`هل أنت متأكد من رغبتك في حذف إيصال التأجير رقم ${deleteTarget?.ticketNo}؟ لا يمكن التراجع عن هذه العملية.`}
+        confirmLabel="نعم، حذف الإيصال"
+        cancelLabel="إلغاء"
+        dangerous
+        reasonRequired
+        reason={deleteReason}
+        onReasonChange={setDeleteReason}
+        loading={deleteTicketMutation.isPending}
+        onConfirm={() => {
+          if (deleteTarget) {
+            deleteTicketMutation.mutate({ id: deleteTarget.id, reason: deleteReason });
+          }
+        }}
+        onCancel={() => {
+          setDeleteReason("");
+          setDeleteTarget(null);
+        }}
+      />
     </section>
   );
 }

@@ -7,6 +7,6 @@ export function hasPermission(userPermissions: readonly PermissionCode[], permis
 
 export function requirePermission(userPermissions: readonly PermissionCode[], permission: PermissionCode): void {
   if (!hasPermission(userPermissions, permission)) {
-    throw new AppError("PERMISSION_DENIED", `Missing permission: ${permission}`, 403);
+    throw new AppError("PERMISSION_DENIED", `ليس لديك الصلاحية المطلوبة لتنفيذ هذه العملية (${permission}).`, 403);
   }
 }

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, Save, GripVertical, Eye, EyeOff, RotateCcw } from "lucide-react";
 import { renderTemplate } from "@ready-mix/domain";
+import { applyPageSetup } from "@ready-mix/shared";
 import { DataTable } from "../components/DataTable";
 import { Button, Field, Input, Modal, PageTitle, Select, Textarea } from "../components/ui";
 import { invokeApi } from "../lib/api";
@@ -152,8 +153,11 @@ const sampleVariables = {
   order_no: 1,
   ticket_no: 1,
   ticket_date: "2026-05-16",
-  departure_time: "08:30",
+  departure_time: "8:30 ص",
   customer_name: "زبون تجريبي",
+  customer_phone: "0991234567",
+  customer_address: "ريف دمشق - عدرا الصناعية",
+  phone: "0991234567",
   project_name: "مشروع تجريبي",
   area: "عدرا الصناعية",
   address: "ريف دمشق - عدرا الصناعية",
@@ -217,6 +221,8 @@ export function PrintTemplatesPage(): JSX.Element {
     enabled: Boolean(selected)
   });
 
+  // Sheet actually used by this workstation's default printer, so the preview
+  // matches what comes out of the printer.
   // Parse order from htmlContent whenever it is loaded
   const parseBlocks = (html: string) => {
     const order: string[] = [];
@@ -354,9 +360,9 @@ export function PrintTemplatesPage(): JSX.Element {
   const columns: Array<ColumnDef<PrintTemplate>> = [
     { header: "الرمز", accessorKey: "code" },
     { header: "الاسم", accessorKey: "name" },
-    { header: "النوع", accessorKey: "documentType" },
+    { header: "النوع", accessorKey: "documentType", cell: ({ row }) => (row.original.documentType === "DELIVERY_TICKET" ? "إيصال تسليم" : row.original.documentType) },
     { header: "الورق", accessorKey: "paperSize" },
-    { header: "الاتجاه", accessorKey: "orientation" },
+    { header: "الاتجاه", accessorKey: "orientation", cell: ({ row }) => (row.original.orientation === "LANDSCAPE" ? "أفقي" : "عمودي") },
     {
       id: "actions",
       header: "",
@@ -376,7 +382,11 @@ export function PrintTemplatesPage(): JSX.Element {
     }
   ];
 
-  const preview = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>${values.cssContent}</style></head><body>${renderTemplate(values.htmlContent, { ...sampleVariables, logo_height: values.logoHeight })}</body></html>`;
+  const preview = applyPageSetup(
+    `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>${values.cssContent}</style></head><body>${renderTemplate(values.htmlContent, { ...sampleVariables, logo_height: values.logoHeight })}</body></html>`,
+    { paperSize: values.paperSize, orientation: values.orientation, marginMm: values.marginMm },
+    "screen"
+  );
 
   return (
     <section>

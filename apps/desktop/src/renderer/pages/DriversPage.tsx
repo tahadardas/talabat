@@ -34,7 +34,7 @@ export function DriversPage(): JSX.Element {
       canCreate={auth.has("vehicles.create")}
       canEdit={auth.has("vehicles.edit")}
       canDisable={auth.has("vehicles.edit")}
-      canDelete={auth.has("vehicles.edit")}
+      canDelete={auth.isAdmin}
       deleteChannel="drivers.delete"
     />
   );

@@ -8,14 +8,48 @@ import type { Driver, Vehicle, PumpType } from "../lib/types";
 const schema = z.object({
   vehicleNo: z.string().min(1),
   plateNo: z.string().min(1),
+  modelName: z.string().trim().max(160).optional().default(""),
   type: z.preprocess((value) => (value === "" || value == null ? "MIXER" : value), z.enum(["MIXER", "PUMP"])).default("MIXER"),
   ownership: z.preprocess((value) => (value === "" || value == null ? "owned" : value), z.enum(["owned", "rented"])).default("owned"),
   rentalOwnerName: z.string().optional().default(""),
   rentalStartDate: z.string().optional().default(""),
   rentalEndDate: z.string().optional().default(""),
-  defaultDriverId: z.preprocess((value) => (value === "" ? null : value), z.string().uuid().nullable().optional()),
-  pumpTypeId: z.preprocess((value) => (value === "" ? null : value), z.string().uuid().nullable().optional())
+  defaultDriverId: z.preprocess((value) => (value === "" ? null : value), z.string().trim().min(1).nullable().optional()),
+  pumpTypeId: z.preprocess((value) => (value === "" ? null : value), z.string().trim().min(1).nullable().optional())
 });
+
+const popularVehicleModels = [
+  "مان",
+  "مرسيدس بنز أكتروس",
+  "مرسيدس 8 سوبر",
+  "مرسيدس بنز آروكس",
+  "مرسيدس بنز SK",
+  "مان TGS",
+  "مان TGX",
+  "فولفو",
+  "فولفو FM",
+  "فولفو FH",
+  "سكانيا",
+  "سكانيا P",
+  "سكانيا G",
+  "سكانيا R",
+  "إيفيكو",
+  "إيفيكو Trakker",
+  "إيفيكو Stralis",
+  "رينو",
+  "رينو Kerax",
+  "رينو K",
+  "فورد",
+  "DAF CF",
+  "DAF XF",
+  "HOWO هوو",
+  "Shacman شاكمان",
+  "Hino 700 هينو",
+  "Isuzu GIGA إيسوزو",
+  "Mitsubishi Fuso ميتسوبيشي فوزو",
+  "Ford Trucks فورد",
+  "Mack ماك"
+] as const;
 
 export function VehiclesPage(): JSX.Element {
   const auth = useAuth();
@@ -42,6 +76,12 @@ export function VehiclesPage(): JSX.Element {
       fields={[
         { name: "vehicleNo", label: "رقم السيارة" },
         { name: "plateNo", label: "رقم اللوحة" },
+        {
+          name: "modelName",
+          label: "موديل / صانع السيارة",
+          suggestions: popularVehicleModels,
+          placeholder: "اختر من المقترحات أو اكتب موديلًا آخر"
+        },
         {
           name: "type",
           label: "نوع السيارة",
@@ -84,6 +124,7 @@ export function VehiclesPage(): JSX.Element {
       columns={[
         { key: "vehicleNo", header: "رقم السيارة" },
         { key: "plateNo", header: "اللوحة" },
+        { key: "modelName", header: "الموديل / الصانع" },
         { key: "typeLabel", header: "نوع السيارة" },
         { key: "pumpTypeName", header: "نوع الصب (للمضخة)" },
         { key: "ownershipLabel", header: "الملكية" },
@@ -95,7 +136,7 @@ export function VehiclesPage(): JSX.Element {
       canCreate={auth.has("vehicles.create")}
       canEdit={auth.has("vehicles.edit")}
       canDisable={auth.has("vehicles.edit")}
-      canDelete={auth.has("vehicles.edit")}
+      canDelete={auth.isAdmin}
       deleteChannel="vehicles.delete"
     />
   );

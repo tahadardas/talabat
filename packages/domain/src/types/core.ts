@@ -13,7 +13,9 @@ export interface AuthenticatedUser {
   username: string;
   displayName: string;
   roleId: string;
+  roleName: string;
   permissions: PermissionCode[];
+  mustChangePassword?: boolean;
 }
 
 export interface DocumentCounter {

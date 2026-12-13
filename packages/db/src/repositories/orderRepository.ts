@@ -62,6 +62,8 @@ export interface TicketDetailsRow extends DeliveryTicket {
 export interface OrderDetails {
   order: Order;
   customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
   projectName: string;
   projectArea: string;
   projectAddress: string;
@@ -77,6 +79,7 @@ export interface OrderDetails {
 
 export interface OrderDaySummary {
   orderCount: number;
+  ticketCount: number;
   totalRequestedQuantityM3: number;
   totalDeliveredQuantityM3: number;
   totalCementConsumptionKg: number;
@@ -180,11 +183,7 @@ export class OrderRepository {
         COALESCE(g.name, m.name, '') AS concreteGradeName,
         o.requested_quantity_m3 AS requestedQuantityM3,
         COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.delivered_quantity_m3 ELSE 0 END), 0) AS deliveredQuantityM3,
-        MAX(o.requested_quantity_m3 - COALESCE((
-          SELECT SUM(t2.delivered_quantity_m3)
-          FROM delivery_tickets t2
-          WHERE t2.order_id = o.id AND t2.status = 'ACTIVE'
-        ), 0), 0) AS remainingQuantityM3,
+        MAX(o.requested_quantity_m3 - COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.delivered_quantity_m3 ELSE 0 END), 0), 0) AS remainingQuantityM3,
         o.distance_km AS distanceKm,
         o.pump_type AS pumpType,
         o.posting_status AS postingStatus,
@@ -226,6 +225,7 @@ export class OrderRepository {
       .prepare(
         `
         SELECT
+          COUNT(t.id) AS ticketCount,
           COALESCE(SUM(t.delivered_quantity_m3), 0) AS totalDeliveredQuantityM3,
           COALESCE(SUM(t.delivered_quantity_m3 * COALESCE(g.cement_kg_per_m3, m.cement_kg_per_m3, 0)), 0) AS totalCementConsumptionKg
         FROM delivery_tickets t
@@ -235,10 +235,11 @@ export class OrderRepository {
         WHERE o.order_date = ? AND t.status = 'ACTIVE'
       `
       )
-      .get(orderDate) as { totalDeliveredQuantityM3: number; totalCementConsumptionKg: number };
+      .get(orderDate) as { ticketCount: number; totalDeliveredQuantityM3: number; totalCementConsumptionKg: number };
 
     return {
       orderCount: orderTotals.orderCount,
+      ticketCount: ticketTotals.ticketCount,
       totalRequestedQuantityM3: orderTotals.totalRequestedQuantityM3,
       totalDeliveredQuantityM3: ticketTotals.totalDeliveredQuantityM3,
       totalCementConsumptionKg: ticketTotals.totalCementConsumptionKg
@@ -263,10 +264,12 @@ export class OrderRepository {
          `
          SELECT
            o.*,
-           c.name AS customerName,
-           p.name AS projectName,
-           p.area AS projectArea,
-           p.address AS projectAddress,
+           COALESCE(c.name, '') AS customerName,
+           COALESCE(c.phone, '') AS customerPhone,
+           COALESCE(c.address, '') AS customerAddress,
+           COALESCE(p.name, '') AS projectName,
+           COALESCE(p.area, '') AS projectArea,
+           COALESCE(p.address, '') AS projectAddress,
            g.id AS gradeId,
            g.name AS gradeName,
            g.cement_kg_per_m3 AS cementKgPerM3,
@@ -282,8 +285,8 @@ export class OrderRepository {
            dl.name AS delegateName,
            ce.name AS castElementName
          FROM orders o
-         INNER JOIN customers c ON c.id = o.customer_id
-         INNER JOIN projects p ON p.id = o.project_id
+         LEFT JOIN customers c ON c.id = o.customer_id
+         LEFT JOIN projects p ON p.id = o.project_id
          LEFT JOIN concrete_grades g ON g.id = o.concrete_grade_id
          LEFT JOIN mixtures m ON m.id = o.mixture_id
          LEFT JOIN delegates dl ON dl.id = o.delegate_id
@@ -294,6 +297,8 @@ export class OrderRepository {
        .get(orderId) as
        | (Record<string, unknown> & {
            customerName: string;
+           customerPhone: string;
+           customerAddress: string;
            projectName: string;
            projectArea: string;
            projectAddress: string;
@@ -398,10 +403,12 @@ export class OrderRepository {
 
      return {
        order,
-       customerName: header.customerName,
-       projectName: header.projectName,
-       projectArea: header.projectArea,
-       projectAddress: header.projectAddress,
+       customerName: header.customerName || "زبون غير محدد",
+       customerPhone: header.customerPhone || "",
+       customerAddress: header.customerAddress || "",
+       projectName: header.projectName || "مشروع غير محدد",
+       projectArea: header.projectArea || "",
+       projectAddress: header.projectAddress || "",
        concreteGrade: concreteGradeOrMixture as ConcreteGrade, // Temporary cast for compatibility
        mixture: concreteGradeOrMixture as Mixture, // Temporary cast for compatibility
        tickets,
@@ -414,39 +421,40 @@ export class OrderRepository {
    }
 
    public createOrder(orderNo: number, input: CreateOrderInput, actorUserId: string): Order {
-     const stamp = timestamps();
-     const row: Order = {
-       id: createId(),
-       orderNo,
-       orderDate: input.orderDate,
-       customerId: input.customerId,
-       projectId: input.projectId,
-       concreteGradeId: input.concreteGradeId ?? null,
-       mixtureId: input.mixtureId ?? null,
-       requestedQuantityM3: input.requestedQuantityM3,
-       distanceKm: input.distanceKm,
-       pumpType: input.pumpType,
-       pumpTypeId: input.pumpTypeId ?? null,
-       pumpOwnership: input.pumpOwnership ?? "owned",
-       delegateId: input.delegateId ?? null,
-       castElementId: input.castElementId ?? null,
-       postingStatus: "DRAFT",
-       postedAt: null,
-       postedBy: null,
-       unpostedAt: null,
-       unpostedBy: null,
-       unpostReason: "",
-       createdBy: actorUserId,
-       updatedBy: actorUserId,
-       legacySource: null,
-       importedAt: null,
-       legacyOrderId: null,
-       importBatchId: null,
-       ...stamp
-     };
-     this.db.insert(orders).values(row).run();
-     return row;
-   }
+    const stamp = timestamps();
+    const row: Order = {
+      id: createId(),
+      orderNo,
+      orderDate: input.orderDate,
+      customerId: input.customerId,
+      projectId: input.projectId,
+      concreteGradeId: input.concreteGradeId ?? null,
+      mixtureId: input.mixtureId ?? null,
+      requestedQuantityM3: input.requestedQuantityM3,
+      distanceKm: input.distanceKm,
+      pumpType: input.pumpType,
+      pumpTypeId: input.pumpTypeId ?? null,
+      pumpOwnership: input.pumpOwnership ?? "owned",
+      delegateId: input.delegateId ?? null,
+      castElementId: input.castElementId ?? null,
+      postingStatus: "DRAFT",
+      postedAt: null,
+      postedBy: null,
+      unpostedAt: null,
+      unpostedBy: null,
+      unpostReason: "",
+      createdBy: actorUserId,
+      updatedBy: actorUserId,
+      version: 1,
+      legacySource: null,
+      importedAt: null,
+      legacyOrderId: null,
+      importBatchId: null,
+      ...stamp
+    };
+    this.db.insert(orders).values(row).run();
+    return row;
+  }
 
   public updateOrder(orderId: string, input: Partial<CreateOrderInput>, actorUserId: string): Order {
     this.db
@@ -461,7 +469,13 @@ export class OrderRepository {
     return row;
   }
 
-  public createTicket(ticketNo: number, input: CreateDeliveryTicketInput, distanceSnapshotKm: number, actorUserId: string): DeliveryTicket {
+  public createTicket(
+    ticketNo: number,
+    input: CreateDeliveryTicketInput,
+    distanceSnapshotKm: number,
+    rentalOwnerNameSnapshot: string,
+    actorUserId: string
+  ): DeliveryTicket {
     const stamp = timestamps();
     const row: DeliveryTicket = {
       id: createId(),
@@ -471,6 +485,7 @@ export class OrderRepository {
       departureTime: input.departureTime,
       vehicleId: input.vehicleId,
       vehicleOwnership: input.vehicleOwnership ?? "owned",
+      rentalOwnerNameSnapshot,
       driverId: input.driverId,
       deliveredQuantityM3: input.deliveredQuantityM3,
       ticketDistanceSnapshotKm: distanceSnapshotKm,
@@ -479,6 +494,7 @@ export class OrderRepository {
       printCount: 0,
       createdBy: actorUserId,
       updatedBy: actorUserId,
+      version: 1,
       legacySource: null,
       importedAt: null,
       importBatchId: null,
@@ -504,7 +520,7 @@ export class OrderRepository {
 
   public updateTicket(
     ticketId: string,
-    input: Partial<Omit<CreateDeliveryTicketInput, "orderId">>,
+    input: Partial<Omit<CreateDeliveryTicketInput, "orderId">> & { rentalOwnerNameSnapshot?: string },
     actorUserId: string
   ): DeliveryTicket {
     this.db

@@ -1,12 +1,17 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, X } from "lucide-react";
+import { FileDown, Printer, RefreshCw, X } from "lucide-react";
+import defaultBrandLogoUrl from "../assets/ready-mix-logo.png?inline";
 import { DataTable } from "../components/DataTable";
+import { FilterPanel } from "../components/FilterPanel";
+import { useToast } from "../components/ToastProvider";
 import { Button, Field, Input, PageTitle, Select, StatCard } from "../components/ui";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { buildStandardReportHtml } from "../lib/printDocuments";
 import type {
+  BootstrapData,
   Customer,
   Driver,
   Project,
@@ -50,6 +55,7 @@ const emptyReport: VehicleReport = {
 
 export function VehicleReportPage(): JSX.Element {
   const auth = useAuth();
+  const toast = useToast();
   const [filters, setFilters] = useState<VehicleReportFilters>({
     fromDate: today,
     toDate: today,
@@ -73,6 +79,11 @@ export function VehicleReportPage(): JSX.Element {
     enabled: auth.has("vehicles.reports")
   });
 
+  const bootstrap = useQuery({
+    queryKey: ["bootstrap"],
+    queryFn: () => invokeApi<BootstrapData>("bootstrap.get", auth.token ?? undefined)
+  });
+
   const projects = useMemo(() => {
     const rows = filterData.data?.projects ?? [];
     return filters.customerId ? rows.filter((project) => project.customerId === filters.customerId) : rows;
@@ -80,9 +91,86 @@ export function VehicleReportPage(): JSX.Element {
 
   const data = report.data ?? emptyReport;
 
+  const buildReportDocument = (): string => {
+    const settings = bootstrap.data?.settings;
+    if (!settings) throw new Error("إعدادات الشركة غير متوفرة للطباعة.");
+    return buildStandardReportHtml({
+      settings,
+      fallbackLogoSource: defaultBrandLogoUrl,
+      titleAr: "تقرير السيارات",
+      titleEn: "Vehicles Report",
+      filters,
+      orientation: "landscape",
+      stats: [
+        { label: "الطلبيات", value: formatNumber(data.totals.totalOrderCount) },
+        { label: "الإيصالات", value: formatNumber(data.totals.totalTicketCount) },
+        { label: "إجمالي الكمية م3", value: formatNumber(data.totals.totalDeliveredQuantityM3) },
+        { label: "إجمالي المسافة كم", value: formatNumber(data.totals.totalDistanceKm) },
+        { label: "متوسط المسافة/رحلة", value: formatNumber(data.totals.averageDistanceKm) }
+      ],
+      tables: [
+        {
+          title: "إجماليات حسب السيارة",
+          headers: ["رقم السيارة", "اللوحة", "الموديل", "الطلبيات", "الإيصالات", "الكمية م3", "المسافة كم", "متوسط المسافة"],
+          rows: data.byVehicle.map((row) => [
+            row.vehicleNo,
+            row.plateNo,
+            row.modelName || "-",
+            String(row.totalOrderCount),
+            String(row.totalTicketCount),
+            formatNumber(row.totalDeliveredQuantityM3),
+            formatNumber(row.totalDistanceKm),
+            formatNumber(row.averageDistanceKm)
+          ])
+        },
+        {
+          title: "تفاصيل الرحلات",
+          headers: ["رقم السيارة", "اللوحة", "السائق", "الطلبية", "الإيصال", "التاريخ", "الزبون", "المشروع", "العيار", "الكمية م3", "المسافة كم", "حالة الطلب", "حالة الإيصال"],
+          rows: data.rows.map((row) => [
+            row.vehicleNo,
+            row.plateNo,
+            row.driverName,
+            String(row.orderNo),
+            String(row.ticketNo),
+            row.ticketDate,
+            row.customerName,
+            row.projectName,
+            row.concreteGradeName,
+            formatNumber(row.deliveredQuantityM3),
+            formatNumber(row.ticketDistanceSnapshotKm),
+            orderStatusLabels[row.orderStatus] ?? row.orderStatus,
+            ticketStatusLabels[row.ticketStatus] ?? row.ticketStatus
+          ])
+        }
+      ]
+    });
+  };
+
+  const printReport = useMutation({
+    mutationFn: () => invokeApi<boolean>("print.html", auth.token ?? undefined, {
+      html: buildReportDocument(),
+      pageSize: "A4",
+      orientation: "landscape",
+      marginMm: 8,
+      silent: false
+    }),
+    onError: (error: Error) => toast.showToast(error.message || "تعذرت طباعة تقرير السيارات.", "error")
+  });
+  const exportPdf = useMutation({
+    mutationFn: () => invokeApi<string | null>("print.exportPdf", auth.token ?? undefined, {
+      html: buildReportDocument(),
+      defaultFileName: `vehicles-report-${filters.fromDate}-${filters.toDate}.pdf`,
+      pageSize: "A4",
+      orientation: "landscape",
+      marginMm: 8
+    }),
+    onError: (error: Error) => toast.showToast(error.message || "تعذر تصدير تقرير السيارات.", "error")
+  });
+
   const columns: Array<ColumnDef<VehicleReportRow>> = [
     { header: "رقم السيارة", accessorKey: "vehicleNo" },
     { header: "رقم اللوحة", accessorKey: "plateNo" },
+    { header: "الموديل / الصانع", accessorKey: "modelName" },
     { header: "السائق", accessorKey: "driverName" },
     { header: "رقم الطلب", cell: ({ row }) => row.original.orderNo },
     { header: "رقم الإيصال", cell: ({ row }) => row.original.ticketNo },
@@ -101,6 +189,7 @@ export function VehicleReportPage(): JSX.Element {
   const byVehicleColumns: Array<ColumnDef<VehicleReportByVehicleRow>> = [
     { header: "رقم السيارة", accessorKey: "vehicleNo" },
     { header: "رقم اللوحة", accessorKey: "plateNo" },
+    { header: "الموديل / الصانع", accessorKey: "modelName" },
     { header: "الطلبيات", cell: ({ row }) => row.original.totalOrderCount },
     { header: "الإيصالات", cell: ({ row }) => row.original.totalTicketCount },
     { header: "إجمالي الكمية م3", cell: ({ row }) => formatNumber(row.original.totalDeliveredQuantityM3) },
@@ -126,15 +215,41 @@ export function VehicleReportPage(): JSX.Element {
       <PageTitle
         title="تقرير السيارات"
         actions={
-          <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
-            <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
-            تحديث
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
+              <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
+              تحديث
+            </Button>
+            {auth.has("reports.export_pdf") && (
+              <Button type="button" variant="secondary" loading={exportPdf.isPending} onClick={() => exportPdf.mutate()}>
+                <FileDown size={16} />
+                PDF
+              </Button>
+            )}
+            {auth.has("reports.print") && (
+              <Button type="button" loading={printReport.isPending} onClick={() => printReport.mutate()}>
+                <Printer size={16} />
+                طباعة
+              </Button>
+            )}
+          </div>
         }
       />
 
-      <section className="mb-4 rounded-lg border border-line bg-white p-3 shadow-sm">
-        <div className="grid grid-cols-[repeat(4,minmax(170px,1fr))_auto] items-end gap-3">
+      <FilterPanel
+        className="mb-4 rounded-lg border border-line bg-white shadow-sm"
+        filtersActive={Boolean(
+          filters.vehicleId ||
+            filters.driverId ||
+            filters.customerId ||
+            filters.projectId ||
+            filters.orderStatus ||
+            filters.ticketStatus ||
+            filters.fromDate !== today ||
+            filters.toDate !== today
+        )}
+      >
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(170px,1fr))_auto]">
           <Field label="من تاريخ">
             <Input type="date" value={filters.fromDate} onChange={(event) => setFilters({ ...filters, fromDate: event.target.value })} />
           </Field>
@@ -146,7 +261,7 @@ export function VehicleReportPage(): JSX.Element {
               <option value="">كل السيارات</option>
               {(filterData.data?.vehicles ?? []).map((vehicle) => (
                 <option key={vehicle.id} value={vehicle.id}>
-                  {vehicle.vehicleNo} - {vehicle.plateNo}
+                  {vehicle.vehicleNo} - {vehicle.plateNo}{vehicle.modelName ? ` — ${vehicle.modelName}` : ""}
                 </option>
               ))}
             </Select>
@@ -209,9 +324,9 @@ export function VehicleReportPage(): JSX.Element {
         <div className="mt-3 text-xs font-semibold text-slate-500">
           النتائج: {data.rows.length} صف. الإجماليات تحتسب الإيصالات الفعالة فقط.
         </div>
-      </section>
+      </FilterPanel>
 
-      <section className="mb-4 grid grid-cols-5 gap-3">
+      <section className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard title="الطلبيات" value={formatNumber(data.totals.totalOrderCount)} />
         <StatCard title="الإيصالات" value={formatNumber(data.totals.totalTicketCount)} />
         <StatCard title="إجمالي الكمية م3" value={formatNumber(data.totals.totalDeliveredQuantityM3)} />

@@ -17,18 +17,29 @@ import ExcelJS from "exceljs";
 import { cn } from "../lib/cn";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { useToast } from "../components/ToastProvider";
 import { 
   DEFAULT_LEGACY_MAPPING,
   createOrderIndex,
   matchTicketToOrder,
   formatDateToISO,
-  normalizeArabicText 
+  normalizeArabicText,
+  guessLegacyMapping
 } from "@ready-mix/domain";
 
 type ImportStep = "UPLOAD" | "MAPPING" | "PREVIEW" | "DRY_RUN" | "EXECUTE" | "SUCCESS";
 
+interface MasterDataSummary {
+  createdCustomers: number;
+  createdProjects: number;
+  createdDrivers: number;
+  createdVehicles: number;
+  createdGrades: number;
+}
+
 export function LegacyImportPage() {
   const auth = useAuth();
+  const toast = useToast();
   const [step, setStep] = useState<ImportStep>("UPLOAD");
   const [isProcessing, setIsProcessing] = useState(false);
   const [batchId, setBatchId] = useState<string | null>(null);
@@ -50,6 +61,7 @@ export function LegacyImportPage() {
   const [warnings, setWarnings] = useState<string[]>([]);
   const [cementStockMode, setCementStockMode] = useState<"OPERATIONAL_ONLY" | "REBUILD_STOCK">("OPERATIONAL_ONLY");
   const [preserveLegacyNumbers, setPreserveLegacyNumbers] = useState(true);
+  const [importSummary, setImportSummary] = useState<MasterDataSummary | null>(null);
 
   const handleFileUpload = async (type: "ORDERS" | "TICKETS", file: File) => {
     console.log(`Uploading ${type}: ${file.name}`);
@@ -102,18 +114,21 @@ export function LegacyImportPage() {
 
       console.log(`Loaded ${rows.length} rows for ${type}`);
 
+      const guessed = guessLegacyMapping(columns, type === "ORDERS" ? "orders" : "tickets");
       if (type === "ORDERS") {
         setOrdersFile(file);
         setRawOrders(rows);
         setOrderColumns(columns);
+        setMapping((prev) => ({ ...prev, orders: guessed }));
       } else {
         setTicketsFile(file);
         setRawTickets(rows);
         setTicketColumns(columns);
+        setMapping((prev) => ({ ...prev, tickets: guessed }));
       }
     } catch (err: any) {
       console.error(`Error loading ${type} file:`, err);
-      alert(`خطأ في قراءة ملف ${type === "ORDERS" ? "الطلبيات" : "الإيصالات"}: ` + err.message);
+      toast.showToast(`خطأ في قراءة ملف ${type === "ORDERS" ? "الطلبيات" : "الإيصالات"}: ` + err.message, "error");
     } finally {
       setIsProcessing(false);
     }
@@ -137,6 +152,8 @@ export function LegacyImportPage() {
       const uniqueCustomers = new Set<string>();
       const uniqueProjects = new Set<string>();
       const uniqueGrades = new Set<string>();
+      const uniqueDrivers = new Set<string>();
+      const uniqueVehicles = new Set<string>();
 
       const collectedErrors: string[] = [];
       const collectedWarnings: string[] = [];
@@ -213,6 +230,25 @@ export function LegacyImportPage() {
           invalidTickets++;
         }
 
+        const driverVal = mapping.tickets.driver_name ? String(t[mapping.tickets.driver_name] || "").trim() : "";
+        if (driverVal) {
+          uniqueDrivers.add(normalizeArabicText(driverVal));
+        } else {
+          collectedErrors.push(`الصف ${index + 2} (إيصالات): اسم السائق مفقود أو لم يتم ربط عموده.`);
+          invalidTickets++;
+        }
+        const vehicleVal = mapping.tickets.vehicle_no ? String(t[mapping.tickets.vehicle_no] || "").trim() : "";
+        if (vehicleVal) {
+          uniqueVehicles.add(vehicleVal);
+        } else {
+          collectedErrors.push(`الصف ${index + 2} (إيصالات): رقم السيارة مفقود أو لم يتم ربط عموده.`);
+          invalidTickets++;
+        }
+        const ticketAyarVal = mapping.tickets.ayar ? t[mapping.tickets.ayar] : undefined;
+        if (ticketAyarVal !== undefined && ticketAyarVal !== null && String(ticketAyarVal).trim()) {
+          uniqueGrades.add(String(ticketAyarVal).trim());
+        }
+
         const result = matchTicketToOrder(t, orderIndex, mapping.tickets, mapping.orders);
         if (result.matchedOrder) {
           validTickets++;
@@ -250,15 +286,15 @@ export function LegacyImportPage() {
         masterData: {
           newCustomers: uniqueCustomers.size, 
           newProjects: uniqueProjects.size,
-          newVehicles: 0,
-          newDrivers: 0,
+          newVehicles: uniqueVehicles.size,
+          newDrivers: uniqueDrivers.size,
           newGrades: uniqueGrades.size
         }
       });
       setStep("DRY_RUN");
     } catch (err: any) {
       console.error("Dry run failed:", err);
-      alert("فشل تشغيل الفحص التجريبي: " + err.message);
+      toast.showToast("فشل تشغيل الفحص التجريبي: " + err.message, "error");
     } finally {
       setIsProcessing(false);
     }
@@ -380,7 +416,10 @@ export function LegacyImportPage() {
 
       // 3. Process Tickets
       for (const row of rawTickets) {
-        const driverName = normalizeArabicText(String(val(row, mapping.tickets, "driver_name") || "سائق غير معروف"));
+        const driverName = normalizeArabicText(String(val(row, mapping.tickets, "driver_name") || ""));
+        if (!driverName) {
+          continue;
+        }
         if (!driverCache.has(driverName)) {
           const id = crypto.randomUUID();
           driverCache.set(driverName, id);
@@ -388,7 +427,10 @@ export function LegacyImportPage() {
         }
         const driverId = driverCache.get(driverName)!;
 
-        const vNo = String(val(row, mapping.tickets, "vehicle_no") || "000");
+        const vNo = String(val(row, mapping.tickets, "vehicle_no") || "").trim();
+        if (!vNo) {
+          continue;
+        }
         if (!vehicleCache.has(vNo)) {
           const id = crypto.randomUUID();
           vehicleCache.set(vNo, id);
@@ -402,6 +444,21 @@ export function LegacyImportPage() {
           });
         }
         const vehicleId = vehicleCache.get(vNo)!;
+
+        // Grades can appear on tickets that never matched an order row.
+        const ticketGradeName = String(val(row, mapping.tickets, "ayar") || "").trim();
+        if (ticketGradeName && !gradeCache.has(ticketGradeName)) {
+          const id = crypto.randomUUID();
+          gradeCache.set(ticketGradeName, id);
+          data.grades.push({ 
+            id, 
+            name: ticketGradeName, 
+            cementKgPerM3: parseInt(ticketGradeName) || 350, 
+            createdAt: now, 
+            updatedAt: now, 
+            legacySource: "IMPORT" 
+          });
+        }
 
         const match = matchTicketToOrder(row, orderIndex, mapping.tickets, mapping.orders);
         if (match.matchedOrder) {
@@ -434,7 +491,7 @@ export function LegacyImportPage() {
       }
 
       // 3. Execute IPC
-      await invokeApi("imports.execute", auth.token, { 
+      const summary = await invokeApi<MasterDataSummary>("imports.execute", auth.token, { 
         batchId: newBatchId, 
         data,
         options: {
@@ -442,11 +499,12 @@ export function LegacyImportPage() {
           preserveLegacyNumbers
         }
       });
+      setImportSummary(summary ?? null);
       
       setStep("SUCCESS");
     } catch (err: any) {
       console.error(err);
-      alert("خطأ في التنفيذ: " + err.message);
+      toast.showToast("خطأ في التنفيذ: " + err.message, "error");
     } finally {
       setIsProcessing(false);
     }
@@ -481,6 +539,7 @@ export function LegacyImportPage() {
             
             <div className="flex flex-col items-end gap-2 pt-4">
               <button
+                type="button"
                 disabled={!ordersFile || !ticketsFile || isProcessing}
                 onClick={() => setStep("MAPPING")}
                 className={cn(
@@ -511,7 +570,7 @@ export function LegacyImportPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-12">
+            <div className="grid grid-cols-1 gap-8 xl:grid-cols-2 xl:gap-12">
               <MappingSection
                 title="أعمدة الطلبيات"
                 fields={ORDER_FIELDS}
@@ -535,10 +594,11 @@ export function LegacyImportPage() {
             </div>
 
             <div className="flex justify-between pt-8 border-t border-line">
-              <button onClick={() => setStep("UPLOAD")} className="btn-ghost flex items-center gap-2">
+              <button type="button" onClick={() => setStep("UPLOAD")} className="btn-ghost flex items-center gap-2">
                 <ChevronRight size={18} /> رجوع
               </button>
               <button
+                type="button"
                 onClick={() => setStep("PREVIEW")}
                 className="btn-accent flex items-center gap-2 px-8"
               >
@@ -583,10 +643,11 @@ export function LegacyImportPage() {
              </div>
 
              <div className="flex justify-between pt-8 border-t border-line">
-              <button onClick={() => setStep("MAPPING")} className="btn-ghost flex items-center gap-2">
+              <button type="button" onClick={() => setStep("MAPPING")} className="btn-ghost flex items-center gap-2">
                 <ChevronRight size={18} /> رجوع
               </button>
               <button
+                type="button"
                 onClick={runDryRun}
                 disabled={isProcessing}
                 className="btn-accent flex items-center gap-2 px-8"
@@ -600,10 +661,22 @@ export function LegacyImportPage() {
 
         {step === "DRY_RUN" && validationResult && (
           <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-             <div className="grid grid-cols-3 gap-6">
+             <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
                 <StatCard title="الطلبيات" count={validationResult.orders.total} subText={`${validationResult.orders.valid} جاهزة للاستيراد، ${validationResult.orders.invalid} أخطاء`} icon={ClipboardList} />
                 <StatCard title="الإيصالات" count={validationResult.tickets.total} subText={`${validationResult.tickets.valid} مرتبطة بطلبيات، ${validationResult.tickets.invalid} أخطاء`} icon={FileUp} />
-                <StatCard title="البيانات الأساسية" count={validationResult.masterData.newCustomers} subText="زبائن جدد سيتم إنشاؤهم" icon={Users} />
+                <div className="bg-white border border-line rounded-xl p-5 shadow-sm">
+                   <div className="flex justify-between items-start mb-4">
+                      <div className="p-2 bg-slate-50 rounded-lg text-accent"><Users size={20} /></div>
+                   </div>
+                   <div className="text-sm font-black mb-3">البيانات الأساسية التي ستُنشأ تلقائياً</div>
+                   <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs font-bold text-slate-700">
+                      <div>الزبائن: {validationResult.masterData.newCustomers}</div>
+                      <div>المشاريع: {validationResult.masterData.newProjects}</div>
+                      <div>السائقون: {validationResult.masterData.newDrivers}</div>
+                      <div>السيارات: {validationResult.masterData.newVehicles}</div>
+                      <div className="col-span-2">العيارات: {validationResult.masterData.newGrades}</div>
+                   </div>
+                </div>
              </div>
 
              {errors.length > 0 && (
@@ -626,7 +699,7 @@ export function LegacyImportPage() {
 
              <div className="rounded-lg border border-line p-6 bg-slate-50/50 space-y-4">
                 <h3 className="font-bold flex items-center gap-2"><Settings2 size={18} className="text-slate-400" /> خيارات الاستيراد النهائية</h3>
-                <div className="grid grid-cols-2 gap-8">
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:gap-8">
                    <label className="flex items-start gap-3 cursor-pointer p-3 rounded-md hover:bg-white transition-colors border border-transparent hover:border-line">
                       <input 
                         type="checkbox" 
@@ -655,10 +728,11 @@ export function LegacyImportPage() {
              </div>
 
              <div className="flex justify-between pt-8 border-t border-line">
-              <button onClick={() => setStep("PREVIEW")} className="btn-ghost flex items-center gap-2">
+              <button type="button" onClick={() => setStep("PREVIEW")} className="btn-ghost flex items-center gap-2">
                 <ChevronRight size={18} /> رجوع
               </button>
               <button
+                type="button"
                 onClick={executeImport}
                 disabled={isProcessing || errors.length > 0}
                 className={cn(
@@ -681,10 +755,18 @@ export function LegacyImportPage() {
              <div className="space-y-2">
                 <h2 className="text-3xl font-black">تم الاستيراد بنجاح!</h2>
                 <p className="text-slate-500">تم نقل كافة السجلات التاريخية إلى قاعدة البيانات الجديدة بنجاح.</p>
+                {importSummary ? (
+                  <div className="mx-auto grid max-w-xl grid-cols-2 gap-2 rounded-xl border border-green-200 bg-green-50/60 p-4 text-sm font-bold text-green-800">
+                    <span>سائقون جدد: {importSummary.createdDrivers}</span>
+                    <span>سيارات جديدة: {importSummary.createdVehicles}</span>
+                    <span>عيارات جديدة: {importSummary.createdGrades}</span>
+                    <span>زبائن جدد: {importSummary.createdCustomers}</span>
+                  </div>
+                ) : null}
              </div>
              <div className="flex gap-4 pt-6">
-                <button onClick={() => window.location.reload()} className="btn-ghost border border-line">العودة للسجلات</button>
-                <button onClick={() => window.location.reload()} className="btn-accent flex items-center gap-2"><History size={18} /> عرض سجل العمليات</button>
+                <button type="button" onClick={() => window.location.reload()} className="btn-ghost border border-line">العودة للسجلات</button>
+                <button type="button" onClick={() => window.location.reload()} className="btn-accent flex items-center gap-2"><History size={18} /> عرض سجل العمليات</button>
              </div>
           </div>
         )}
@@ -785,7 +867,7 @@ function StatCard({ title, count, subText, icon: Icon }: { title: string; count:
        <div className="flex justify-between items-start mb-4">
           <div className="p-2 bg-slate-50 rounded-lg text-accent"><Icon size={20} /></div>
        </div>
-       <div className="text-2xl font-black mb-1">{count.toLocaleString()}</div>
+       <div className="text-2xl font-black mb-1">{count.toLocaleString("en-US")}</div>
        <div className="text-sm font-bold text-slate-800">{title}</div>
        <div className="text-[11px] text-slate-500">{subText}</div>
     </div>

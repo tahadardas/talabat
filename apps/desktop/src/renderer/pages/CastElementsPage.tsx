@@ -28,6 +28,8 @@ export function CastElementsPage(): JSX.Element {
       ]}
       canCreate={auth.has("settings.edit")}
       canEdit={auth.has("settings.edit")}
+      canDelete={auth.isAdmin}
+      deleteChannel="cast_elements.delete"
       canDisable={auth.has("settings.edit")}
     />
   );

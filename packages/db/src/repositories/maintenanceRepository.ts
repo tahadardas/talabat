@@ -79,7 +79,7 @@ export class MaintenanceRepository {
           o.pump_ownership AS pumpOwnership
         FROM delivery_tickets t
         LEFT JOIN orders o ON t.order_id = o.id
-        WHERE t.vehicle_ownership = 'owned'
+        WHERE t.vehicle_ownership = 'owned' AND t.status = 'ACTIVE'
       `
       )
       .all() as DeliveryTicketForRules[];

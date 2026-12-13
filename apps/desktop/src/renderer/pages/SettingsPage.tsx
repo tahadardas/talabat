@@ -8,6 +8,8 @@ import type { CompanySettings } from "../lib/types";
 
 export function SettingsPage(): JSX.Element {
   const auth = useAuth();
+  const canBackup = auth.isAdmin || auth.has("server.backup") || auth.has("settings.edit");
+  const canRestore = auth.isAdmin || auth.has("server.restore");
   const client = useQueryClient();
   const settings = useQuery({
     queryKey: ["settings"],
@@ -314,15 +316,15 @@ export function SettingsPage(): JSX.Element {
               <option value="A4">A4</option>
               <option value="A5">A5</option>
               <option value="A6">A6</option>
-              <option value="THERMAL_80">Thermal 80mm</option>
-              <option value="THERMAL_58">Thermal 58mm</option>
-              <option value="CUSTOM">Custom</option>
+              <option value="THERMAL_80">حراري 80mm</option>
+              <option value="THERMAL_58">حراري 58mm</option>
+              <option value="CUSTOM">مخصص</option>
             </Select>
           </Field>
           <Field label="الاتجاه الافتراضي">
             <Select value={values.defaultOrientation} onChange={(event) => setValues({ ...values, defaultOrientation: event.target.value })}>
-              <option value="PORTRAIT">Portrait</option>
-              <option value="LANDSCAPE">Landscape</option>
+              <option value="PORTRAIT">عمودي</option>
+              <option value="LANDSCAPE">أفقي</option>
             </Select>
           </Field>
           <Field label="الهامش mm">
@@ -368,6 +370,8 @@ export function SettingsPage(): JSX.Element {
               type="button" 
               variant="secondary" 
               onClick={triggerBackupFlow} 
+              disabled={!canBackup}
+              title={canBackup ? undefined : "لا تملك صلاحية النسخ الاحتياطي"}
               loading={backupLoading}
               className="w-full flex items-center justify-center gap-2 border-blue-200 text-blue-600 hover:bg-blue-50/50"
             >
@@ -394,6 +398,8 @@ export function SettingsPage(): JSX.Element {
               type="button" 
               variant="danger" 
               onClick={handleRestore} 
+              disabled={!canRestore}
+              title={canRestore ? undefined : "لا تملك صلاحية استعادة النسخ"}
               loading={restoreLoading}
               className="w-full flex items-center justify-center gap-2"
             >
@@ -415,7 +421,7 @@ export function SettingsPage(): JSX.Element {
           <div className="flex items-center gap-3 bg-blue-50 border border-blue-100 p-4 rounded-xl text-blue-800 text-xs">
             <Lock className="text-blue-500 flex-shrink-0" size={20} />
             <p className="leading-relaxed">
-              لحماية بياناتك المالية والمحاسبية الحساسة، يرجى تعيين كلمة مرور قوية لتشغيل وضغط ملف النسخة الاحتياطية. لن تتمكن من استعادة البيانات مستقبلاً بدون كلمة المرور هذه.
+              لحماية بيانات التشغيل والإنتاج الحساسة، يرجى تعيين كلمة مرور قوية لتشغيل وضغط ملف النسخة الاحتياطية. لن تتمكن من استعادة البيانات مستقبلاً بدون كلمة المرور هذه.
             </p>
           </div>
 

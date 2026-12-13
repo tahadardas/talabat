@@ -23,6 +23,9 @@ import {
   deliveryTickets,
   leasedOutTickets,
   vehicleOilChanges,
+  vehicleAssetParts,
+  vehicleMaintenanceRecords,
+  vehicleDailyFuelEntries,
   type ConcreteGrade,
   type Customer,
   type Delegate,
@@ -47,7 +50,17 @@ export interface VehicleWithDriver extends Vehicle {
   typeLabel: string;
 }
 
-export type CatalogDeleteEntityType = "customer" | "project" | "driver" | "vehicle" | "grade" | "concreteGrade" | "mixture";
+export type CatalogDeleteEntityType =
+  | "customer"
+  | "project"
+  | "driver"
+  | "vehicle"
+  | "grade"
+  | "concreteGrade"
+  | "mixture"
+  | "pump_type"
+  | "delegate"
+  | "cast_element";
 
 interface LinkedRow {
   id: string;
@@ -65,6 +78,7 @@ export class CatalogRepository {
     const row: Customer = {
       id: createId(),
       status: "ACTIVE",
+      version: 1,
       ...input,
       ...timestamps(),
       searchName: normalizeArabicSearchText(input.name),
@@ -119,6 +133,7 @@ export class CatalogRepository {
         area: projects.area,
         address: projects.address,
         status: projects.status,
+        version: projects.version,
         createdAt: projects.createdAt,
         updatedAt: projects.updatedAt,
         customerName: customers.name,
@@ -137,6 +152,7 @@ export class CatalogRepository {
     const row: Project = {
       id: createId(),
       status: "ACTIVE",
+      version: 1,
       ...input,
       ...timestamps(),
       searchName: normalizeArabicSearchText(input.name),
@@ -190,6 +206,7 @@ export class CatalogRepository {
     const row: Driver = {
       id: createId(),
       status: "ACTIVE",
+      version: 1,
       ...input,
       ...timestamps(),
       searchName: normalizeArabicSearchText(input.name),
@@ -241,6 +258,7 @@ export class CatalogRepository {
         id: vehicles.id,
         vehicleNo: vehicles.vehicleNo,
         plateNo: vehicles.plateNo,
+        modelName: vehicles.modelName,
         type: vehicles.type,
         typeLabel: sql<string>`CASE WHEN ${vehicles.type} = 'PUMP' THEN 'مضخة' WHEN ${vehicles.type} = 'MIXER' THEN 'جبالة' ELSE ${vehicles.type} END`,
         ownership: vehicles.ownership,
@@ -252,11 +270,13 @@ export class CatalogRepository {
         pumpTypeId: vehicles.pumpTypeId,
         pumpTypeName: pumpTypes.name,
         status: vehicles.status,
+        version: vehicles.version,
         createdAt: vehicles.createdAt,
         updatedAt: vehicles.updatedAt,
         defaultDriverName: drivers.name,
         searchVehicleNo: vehicles.searchVehicleNo,
         searchPlateNo: vehicles.searchPlateNo,
+        searchModelName: vehicles.searchModelName,
         usageCount: vehicles.usageCount,
         lastUsedAt: vehicles.lastUsedAt,
         importedAt: vehicles.importedAt,
@@ -273,6 +293,7 @@ export class CatalogRepository {
       id: createId(),
       vehicleNo: input.vehicleNo,
       plateNo: input.plateNo,
+      modelName: input.modelName,
       type: input.type,
       ownership: input.ownership,
       rentalOwnerName: input.rentalOwnerName,
@@ -281,9 +302,11 @@ export class CatalogRepository {
       defaultDriverId: input.defaultDriverId ?? null,
       pumpTypeId: input.pumpTypeId ?? null,
       status: "ACTIVE",
+      version: 1,
       ...timestamps(),
       searchVehicleNo: normalizeArabicSearchText(input.vehicleNo),
       searchPlateNo: normalizeArabicSearchText(input.plateNo),
+      searchModelName: normalizeArabicSearchText(input.modelName),
       usageCount: 0,
       lastUsedAt: null,
       importedAt: null,
@@ -302,6 +325,7 @@ export class CatalogRepository {
     };
     if (input.vehicleNo) updateData.searchVehicleNo = normalizeArabicSearchText(input.vehicleNo);
     if (input.plateNo) updateData.searchPlateNo = normalizeArabicSearchText(input.plateNo);
+    if (input.modelName !== undefined) updateData.searchModelName = normalizeArabicSearchText(input.modelName);
     this.db.update(vehicles).set(updateData).where(eq(vehicles.id, id)).run();
     return this.getVehicleOrThrow(id);
   }
@@ -661,6 +685,36 @@ export class CatalogRepository {
           .where(eq(vehicleOilChanges.vehicleId, id))
           .all()
       );
+      this.pushBlocker(
+        blockers,
+        "vehicle_asset_parts",
+        "سجلات قطع الأصول",
+        this.db
+          .select({ id: vehicleAssetParts.id, label: sql<string>`'قطعة ' || ${vehicleAssetParts.partName}` })
+          .from(vehicleAssetParts)
+          .where(eq(vehicleAssetParts.vehicleId, id))
+          .all()
+      );
+      this.pushBlocker(
+        blockers,
+        "vehicle_maintenance_records",
+        "سجلات صيانة الأصول",
+        this.db
+          .select({ id: vehicleMaintenanceRecords.id, label: sql<string>`'صيانة ' || ${vehicleMaintenanceRecords.title}` })
+          .from(vehicleMaintenanceRecords)
+          .where(eq(vehicleMaintenanceRecords.vehicleId, id))
+          .all()
+      );
+      this.pushBlocker(
+        blockers,
+        "vehicle_daily_fuel_entries",
+        "سجلات دفتر المازوت",
+        this.db
+          .select({ id: vehicleDailyFuelEntries.id, label: sql<string>`'تعبئة بتاريخ ' || ${vehicleDailyFuelEntries.fuelDate}` })
+          .from(vehicleDailyFuelEntries)
+          .where(eq(vehicleDailyFuelEntries.vehicleId, id))
+          .all()
+      );
     }
 
     if (normalizedType === "grade") {
@@ -685,6 +739,55 @@ export class CatalogRepository {
           .select({ id: orders.id, label: sql<string>`'الطلبية رقم ' || ${orders.orderNo}` })
           .from(orders)
           .where(eq(orders.mixtureId, id))
+          .all()
+      );
+    }
+
+    if (normalizedType === "pump_type") {
+      this.pushBlocker(
+        blockers,
+        "orders",
+        "طلبيات",
+        this.db
+          .select({ id: orders.id, label: sql<string>`'الطلبية رقم ' || ${orders.orderNo}` })
+          .from(orders)
+          .where(eq(orders.pumpTypeId, id))
+          .all()
+      );
+      this.pushBlocker(
+        blockers,
+        "vehicles",
+        "سيارات ومضخات",
+        this.db
+          .select({ id: vehicles.id, label: sql<string>`'السيارة ' || ${vehicles.vehicleNo}` })
+          .from(vehicles)
+          .where(eq(vehicles.pumpTypeId, id))
+          .all()
+      );
+    }
+
+    if (normalizedType === "delegate") {
+      this.pushBlocker(
+        blockers,
+        "orders",
+        "طلبيات",
+        this.db
+          .select({ id: orders.id, label: sql<string>`'الطلبية رقم ' || ${orders.orderNo}` })
+          .from(orders)
+          .where(eq(orders.delegateId, id))
+          .all()
+      );
+    }
+
+    if (normalizedType === "cast_element") {
+      this.pushBlocker(
+        blockers,
+        "orders",
+        "طلبيات",
+        this.db
+          .select({ id: orders.id, label: sql<string>`'الطلبية رقم ' || ${orders.orderNo}` })
+          .from(orders)
+          .where(eq(orders.castElementId, id))
           .all()
       );
     }
@@ -766,6 +869,30 @@ export class CatalogRepository {
     this.db.delete(mixtures).where(eq(mixtures.id, id)).run();
   }
 
+  public deletePumpType(id: string): void {
+    const result = this.getDeleteBlockers("pump_type", id);
+    if (!result.canDelete) {
+      throw new Error(formatBlockerMessage("لا يمكن حذف نوع الصب لأنه مرتبط ببيانات تشغيلية.", result));
+    }
+    this.db.delete(pumpTypes).where(eq(pumpTypes.id, id)).run();
+  }
+
+  public deleteDelegate(id: string): void {
+    const result = this.getDeleteBlockers("delegate", id);
+    if (!result.canDelete) {
+      throw new Error(formatBlockerMessage("لا يمكن حذف المندوب لأنه مرتبط بطلبيات.", result));
+    }
+    this.db.delete(delegates).where(eq(delegates.id, id)).run();
+  }
+
+  public deleteCastElement(id: string): void {
+    const result = this.getDeleteBlockers("cast_element", id);
+    if (!result.canDelete) {
+      throw new Error(formatBlockerMessage("لا يمكن حذف العنصر المصبوب لأنه مرتبط بطلبيات.", result));
+    }
+    this.db.delete(castElements).where(eq(castElements.id, id)).run();
+  }
+
   private normalizeDeleteEntityType(entityType: CatalogDeleteEntityType | string): Exclude<CatalogDeleteEntityType, "concreteGrade"> {
     if (entityType === "concreteGrade" || entityType === "concrete_grade" || entityType === "grades") {
       return "grade";
@@ -775,13 +902,19 @@ export class CatalogRepository {
     if (entityType === "drivers") return "driver";
     if (entityType === "vehicles") return "vehicle";
     if (entityType === "mixtures") return "mixture";
+    if (entityType === "pump_types" || entityType === "pumpType" || entityType === "pump-type") return "pump_type";
+    if (entityType === "delegates") return "delegate";
+    if (entityType === "cast_elements" || entityType === "castElement" || entityType === "cast-element") return "cast_element";
     if (
       entityType === "customer" ||
       entityType === "project" ||
       entityType === "driver" ||
       entityType === "vehicle" ||
       entityType === "grade" ||
-      entityType === "mixture"
+      entityType === "mixture" ||
+      entityType === "pump_type" ||
+      entityType === "delegate" ||
+      entityType === "cast_element"
     ) {
       return entityType;
     }

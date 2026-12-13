@@ -1,12 +1,16 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, X } from "lucide-react";
+import { FileDown, Printer, RefreshCw, X } from "lucide-react";
+import defaultBrandLogoUrl from "../assets/ready-mix-logo.png?inline";
 import { DataTable } from "../components/DataTable";
+import { FilterPanel } from "../components/FilterPanel";
+import { useToast } from "../components/ToastProvider";
 import { Button, Field, Input, PageTitle, Select, StatCard } from "../components/ui";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import type { CementReport, CementReportMovementRow } from "../lib/types";
+import { buildStandardReportHtml } from "../lib/printDocuments";
+import type { BootstrapData, CementReport, CementReportMovementRow } from "../lib/types";
 
 const today = new Date().toISOString().slice(0, 10);
 
@@ -31,6 +35,7 @@ const emptyReport: CementReport = {
 
 export function CementReportPage(): JSX.Element {
   const auth = useAuth();
+  const toast = useToast();
   const [filters, setFilters] = useState<CementReportFilters>({
     fromDate: today,
     toDate: today,
@@ -44,7 +49,68 @@ export function CementReportPage(): JSX.Element {
     enabled: auth.has("reports.view") && auth.has("cement.view_balance")
   });
 
+  const bootstrap = useQuery({
+    queryKey: ["bootstrap"],
+    queryFn: () => invokeApi<BootstrapData>("bootstrap.get", auth.token ?? undefined)
+  });
+
   const data = report.data ?? emptyReport;
+
+  const buildReportDocument = (): string => {
+    const settings = bootstrap.data?.settings;
+    if (!settings) throw new Error("إعدادات الشركة غير متوفرة للطباعة.");
+    return buildStandardReportHtml({
+      settings,
+      fallbackLogoSource: defaultBrandLogoUrl,
+      titleAr: "تقرير الإسمنت",
+      titleEn: "Cement Report",
+      filters,
+      orientation: "portrait",
+      stats: [
+        { label: "رصيد افتتاحي كغ", value: formatNumber(data.totals.openingBalanceKg) },
+        { label: "وارد الفترة كغ", value: formatNumber(data.totals.totalInKg) },
+        { label: "صادر الفترة كغ", value: formatNumber(data.totals.totalOutKg) },
+        { label: "صافي الحركة كغ", value: formatNumber(data.totals.netChangeKg) },
+        { label: "رصيد ختامي كغ", value: formatNumber(data.totals.closingBalanceKg) },
+        { label: "الرصيد الحالي كغ", value: formatNumber(data.totals.currentBalanceKg) }
+      ],
+      tables: [
+        {
+          title: "حركات الإسمنت",
+          headers: ["التاريخ", "الاتجاه", "نوع الحركة", "الكمية كغ", "المصدر", "ملاحظات"],
+          rows: data.rows.map((row) => [
+            row.occurredAt,
+            row.direction === "IN" ? "وارد" : "صادر",
+            translateMovementType(row.movementType),
+            formatNumber(row.quantityKg),
+            movementSource(row),
+            row.notes || "-"
+          ])
+        }
+      ]
+    });
+  };
+
+  const printReport = useMutation({
+    mutationFn: () => invokeApi<boolean>("print.html", auth.token ?? undefined, {
+      html: buildReportDocument(),
+      pageSize: "A4",
+      orientation: "portrait",
+      marginMm: 8,
+      silent: false
+    }),
+    onError: (error: Error) => toast.showToast(error.message || "تعذرت طباعة تقرير الإسمنت.", "error")
+  });
+  const exportPdf = useMutation({
+    mutationFn: () => invokeApi<string | null>("print.exportPdf", auth.token ?? undefined, {
+      html: buildReportDocument(),
+      defaultFileName: `cement-report-${filters.fromDate}-${filters.toDate}.pdf`,
+      pageSize: "A4",
+      orientation: "portrait",
+      marginMm: 8
+    }),
+    onError: (error: Error) => toast.showToast(error.message || "تعذر تصدير تقرير الإسمنت.", "error")
+  });
 
   const clearFilters = (): void => {
     setFilters({
@@ -69,15 +135,32 @@ export function CementReportPage(): JSX.Element {
       <PageTitle
         title="تقرير الإسمنت"
         actions={
-          <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
-            <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
-            تحديث
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
+              <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
+              تحديث
+            </Button>
+            {auth.has("reports.export_pdf") && (
+              <Button type="button" variant="secondary" loading={exportPdf.isPending} onClick={() => exportPdf.mutate()}>
+                <FileDown size={16} />
+                PDF
+              </Button>
+            )}
+            {auth.has("reports.print") && (
+              <Button type="button" loading={printReport.isPending} onClick={() => printReport.mutate()}>
+                <Printer size={16} />
+                طباعة
+              </Button>
+            )}
+          </div>
         }
       />
 
-      <section className="mb-4 rounded-lg border border-line bg-white p-3 shadow-sm">
-        <div className="grid grid-cols-[repeat(4,minmax(170px,1fr))_auto] items-end gap-3">
+      <FilterPanel
+        className="section-panel mb-4"
+        filtersActive={Boolean(filters.direction || filters.movementType || filters.fromDate !== today || filters.toDate !== today)}
+      >
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(170px,1fr))_auto]">
           <Field label="من تاريخ">
             <Input type="date" value={filters.fromDate} onChange={(event) => setFilters({ ...filters, fromDate: event.target.value })} />
           </Field>
@@ -107,9 +190,9 @@ export function CementReportPage(): JSX.Element {
           </Button>
         </div>
         <div className="mt-3 text-xs font-semibold text-slate-500">الحركات المعروضة: {data.rows.length}</div>
-      </section>
+      </FilterPanel>
 
-      <section className="mb-4 grid grid-cols-6 gap-3">
+      <section className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
         <StatCard title="رصيد افتتاحي كغ" value={formatNumber(data.totals.openingBalanceKg)} />
         <StatCard title="وارد الفترة كغ" value={formatNumber(data.totals.totalInKg)} />
         <StatCard title="صادر الفترة كغ" value={formatNumber(data.totals.totalOutKg)} />

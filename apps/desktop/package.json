@@ -1,6 +1,8 @@
 {
   "name": "@ready-mix/desktop",
-  "version": "0.1.0",
+  "version": "1.1.0",
+  "description": "نظام مكتبي احترافي لإدارة طلبيات وتشغيل الخرسانة الجاهزة",
+  "author": "Al Ghadab Ready Mix",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
@@ -9,6 +11,7 @@
     "build": "electron-vite build && node scripts/copy-migrations.mjs",
     "pack:dir": "pnpm build && electron-builder --dir",
     "dist": "pnpm build && electron-builder --win nsis portable",
+    "reset-db": "tsx scripts/reset-database.ts",
     "rebuild:node-native": "node scripts/rebuild-better-sqlite3-node.mjs",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -23,6 +26,7 @@
     "@tanstack/react-table": "^8.21.3",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^12.5.0",
+    "drizzle-orm": "^0.45.1",
     "exceljs": "^4.4.0",
     "fastify": "^5.8.5",
     "jsonwebtoken": "^9.0.2",
@@ -50,7 +54,7 @@
   },
   "build": {
     "appId": "com.readymix.talabat",
-    "productName": "ReadyMixTalabat",
+    "productName": "Talabat Ready Mix",
     "directories": {
       "output": "dist"
     },
@@ -63,6 +67,7 @@
       "**/node_modules/better-sqlite3/**"
     ],
     "win": {
+      "icon": "build/ready-mix-logo.png",
       "target": [
         {
           "target": "nsis",
@@ -78,6 +83,12 @@
         }
       ]
     },
+    "extraResources": [
+      {
+        "from": "build/ready-mix-logo.png",
+        "to": "brand/ready-mix-logo.png"
+      }
+    ],
     "nsis": {
       "artifactName": "${productName}-${version}-Setup-${arch}.${ext}",
       "oneClick": false,

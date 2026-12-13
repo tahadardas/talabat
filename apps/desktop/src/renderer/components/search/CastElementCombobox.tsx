@@ -1,5 +1,6 @@
 import React from "react";
 import { SmartCombobox, SmartSearchResult } from "./SmartCombobox";
+import { invokeApi } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 
 interface CastElementComboboxProps {
@@ -20,15 +21,7 @@ export function CastElementCombobox({
   const { token } = useAuth();
 
   const onSearch = async (query: string): Promise<SmartSearchResult[]> => {
-    const response = await window.readyMixApi.invoke<SmartSearchResult[]>("search.castElements", {
-      token: token || "",
-      data: { query }
-    });
-
-    if (response.ok) {
-      return response.data;
-    }
-    return [];
+    return invokeApi<SmartSearchResult[]>("search.castElements", token || "", { query });
   };
 
   return (

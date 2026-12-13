@@ -16,6 +16,12 @@ const ids = {
   vehicle: "vehicle-1",
   grade: "grade-1",
   mixture: "mixture-1",
+  pumpType: "pump-type-1",
+  unusedPumpType: "pump-type-unused",
+  delegate: "delegate-1",
+  unusedDelegate: "delegate-unused",
+  castElement: "cast-element-1",
+  unusedCastElement: "cast-element-unused",
   order: "order-1",
   ticket: "ticket-1",
   cementMovement: "cement-movement-1"
@@ -100,6 +106,18 @@ describe("safe delete rules", () => {
     expect(() => catalog.deleteVehicle(ids.vehicle)).toThrow("لا يمكن حذف السيارة");
   });
 
+  it("persists and updates the vehicle model without affecting existing vehicle identity", () => {
+    catalog.updateVehicle(ids.vehicle, { modelName: "مرسيدس بنز أكتروس" });
+
+    const vehicle = catalog.listVehicles().find((row) => row.id === ids.vehicle);
+    expect(vehicle).toMatchObject({
+      vehicleNo: "V-1",
+      plateNo: "123456",
+      modelName: "مرسيدس بنز أكتروس",
+      searchModelName: "مرسيدس بنز اكتروس"
+    });
+  });
+
   it("blocks deleting a concrete grade linked to an order", () => {
     insertOrder(context, { postingStatus: "DRAFT" });
 
@@ -119,6 +137,30 @@ describe("safe delete rules", () => {
       .prepare("SELECT default_driver_id AS defaultDriverId FROM vehicles WHERE id = ?")
       .get(ids.vehicle) as { defaultDriverId: string | null };
     expect(vehicle.defaultDriverId).toBeNull();
+  });
+
+  it("blocks deleting a pump type referenced by an order and deletes an unused pump type", () => {
+    insertOrder(context, { postingStatus: "DRAFT", includeExtendedCatalog: true });
+    expect(() => catalog.deletePumpType(ids.pumpType)).toThrow("لا يمكن حذف نوع الصب");
+
+    catalog.deletePumpType(ids.unusedPumpType);
+    expect(context.sqlite.prepare("SELECT id FROM pump_types WHERE id = ?").get(ids.unusedPumpType)).toBeUndefined();
+  });
+
+  it("blocks deleting a delegate referenced by an order and deletes an unused delegate", () => {
+    insertOrder(context, { postingStatus: "DRAFT", includeExtendedCatalog: true });
+    expect(() => catalog.deleteDelegate(ids.delegate)).toThrow("لا يمكن حذف المندوب");
+
+    catalog.deleteDelegate(ids.unusedDelegate);
+    expect(context.sqlite.prepare("SELECT id FROM delegates WHERE id = ?").get(ids.unusedDelegate)).toBeUndefined();
+  });
+
+  it("blocks deleting a cast element referenced by an order and deletes an unused cast element", () => {
+    insertOrder(context, { postingStatus: "DRAFT", includeExtendedCatalog: true });
+    expect(() => catalog.deleteCastElement(ids.castElement)).toThrow("لا يمكن حذف العنصر المصبوب");
+
+    catalog.deleteCastElement(ids.unusedCastElement);
+    expect(context.sqlite.prepare("SELECT id FROM cast_elements WHERE id = ?").get(ids.unusedCastElement)).toBeUndefined();
   });
 
   it("does not expose operational cascade delete methods", () => {
@@ -187,6 +229,16 @@ function insertCatalogFixtures(context: DatabaseContext): void {
     `
     )
     .run(ids.mixture, now, now);
+
+  for (const [id, name] of [[ids.pumpType, "مضخة مستخدمة"], [ids.unusedPumpType, "مضخة غير مستخدمة"]]) {
+    context.sqlite.prepare("INSERT INTO pump_types (id, name, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', ?, ?)").run(id, name, now, now);
+  }
+  for (const [id, name] of [[ids.delegate, "مندوب مستخدم"], [ids.unusedDelegate, "مندوب غير مستخدم"]]) {
+    context.sqlite.prepare("INSERT INTO delegates (id, name, phone, status, created_at, updated_at) VALUES (?, ?, '', 'ACTIVE', ?, ?)").run(id, name, now, now);
+  }
+  for (const [id, name] of [[ids.castElement, "عنصر مستخدم"], [ids.unusedCastElement, "عنصر غير مستخدم"]]) {
+    context.sqlite.prepare("INSERT INTO cast_elements (id, name, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', ?, ?)").run(id, name, now, now);
+  }
 }
 
 function insertOrder(
@@ -195,6 +247,7 @@ function insertOrder(
     postingStatus?: "DRAFT" | "POSTED" | "UNPOSTED";
     concreteGradeId?: string | null;
     mixtureId?: string | null;
+    includeExtendedCatalog?: boolean;
   } = {}
 ): void {
   const concreteGradeId = overrides.concreteGradeId === undefined ? ids.grade : overrides.concreteGradeId;
@@ -214,11 +267,14 @@ function insertOrder(
         requested_quantity_m3,
         distance_km,
         pump_type,
+        pump_type_id,
+        delegate_id,
+        cast_element_id,
         posting_status,
         created_at,
         updated_at
       )
-      VALUES (?, 15, '2026-05-18', ?, ?, ?, ?, 20, 8, 'صب عادي', ?, ?, ?)
+      VALUES (?, 15, '2026-05-18', ?, ?, ?, ?, 20, 8, 'صب عادي', ?, ?, ?, ?, ?, ?)
     `
     )
     .run(
@@ -227,6 +283,9 @@ function insertOrder(
       ids.project,
       concreteGradeId,
       mixtureId,
+      overrides.includeExtendedCatalog ? ids.pumpType : null,
+      overrides.includeExtendedCatalog ? ids.delegate : null,
+      overrides.includeExtendedCatalog ? ids.castElement : null,
       overrides.postingStatus ?? "DRAFT",
       now,
       now

@@ -1,6 +1,7 @@
 import React from "react";
 import { SmartCombobox, SmartSearchResult } from "./SmartCombobox";
 import { useAuth } from "../../lib/auth";
+import { invokeApi } from "../../lib/api";
 import type { Mixture } from "../../lib/types";
 
 interface MixtureComboboxProps {
@@ -21,17 +22,7 @@ export function MixtureCombobox({
   const { token } = useAuth();
 
   const onSearch = async (query: string): Promise<SmartSearchResult[]> => {
-    // Note: If we don't have a specific search endpoint for mixtures, we can filter from bootstrap or add one.
-    // Given the task, I added general search in appService.
-    const response = await window.readyMixApi.invoke<SmartSearchResult[]>("search.mixtures", {
-      token: token || "",
-      data: { query }
-    });
-
-    if (response.ok) {
-      return response.data;
-    }
-    return [];
+    return invokeApi<SmartSearchResult[]>("search.mixtures", token || "", { query });
   };
 
   return (

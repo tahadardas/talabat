@@ -15,6 +15,8 @@ export interface AccountantReportUnpostedOrderRow {
   id: string;
   orderNo: number;
   orderDate: string;
+  firstTicketDate: string;
+  lastTicketDate: string;
   postingStatus: PostingStatus;
   customerName: string;
   projectName: string;
@@ -48,6 +50,31 @@ export interface AccountantReportFilters {
   mixtureId?: string;
 }
 
+export interface DelegateReportFilters {
+  fromDate?: string;
+  toDate?: string;
+  delegateId?: string;
+  concreteGradeId?: string;
+  mixtureId?: string;
+  commissionPerM3?: number | null;
+}
+
+export interface DelegateReportRow {
+  orderId: string;
+  orderNo: number;
+  orderDate: string;
+  delegateId: string | null;
+  delegateName: string;
+  customerName: string;
+  projectName: string;
+  projectArea: string;
+  materialType: "GRADE" | "MIXTURE" | "UNKNOWN";
+  materialId: string | null;
+  materialName: string;
+  activeTicketCount: number;
+  deliveredQuantityM3: number;
+}
+
 export interface VehicleReportFilters {
   fromDate?: string;
   toDate?: string;
@@ -63,6 +90,7 @@ export interface VehicleReportRow {
   vehicleId: string;
   vehicleNo: string;
   plateNo: string;
+  modelName: string;
   driverId: string;
   driverName: string;
   orderId: string;
@@ -143,6 +171,91 @@ export interface RentalReportFilters {
   toDate?: string;
 }
 
+export interface OrdersReportFilters {
+  fromDate?: string;
+  toDate?: string;
+  orderNo?: string;
+  customerId?: string;
+  projectId?: string;
+  concreteGradeId?: string;
+  mixtureId?: string;
+  postingStatus?: PostingStatus | "NOT_POSTED";
+}
+
+export interface OrdersReportRow {
+  id: string;
+  orderNo: number;
+  orderDate: string;
+  customerName: string;
+  projectName: string;
+  projectArea: string;
+  materialName: string;
+  requestedQuantityM3: number;
+  deliveredQuantityM3: number;
+  activeTicketCount: number;
+  pumpType: string;
+  delegateName: string;
+  postingStatus: PostingStatus;
+}
+
+export interface OrdersReportTotals {
+  orderCount: number;
+  ticketCount: number;
+  deliveredQuantityM3: number;
+  cementConsumptionKg: number;
+}
+
+export interface OrdersReportPage {
+  rows: OrdersReportRow[];
+  totalCount: number;
+}
+
+export interface TicketsReportFilters {
+  fromDate?: string;
+  toDate?: string;
+  ticketNo?: string;
+  orderNo?: string;
+  customerId?: string;
+  projectId?: string;
+  vehicleId?: string;
+  driverId?: string;
+  ticketStatus?: DeliveryTicketStatus;
+}
+
+export interface TicketsReportRow {
+  id: string;
+  ticketNo: number;
+  ticketDate: string;
+  departureTime: string;
+  orderId: string;
+  orderNo: number;
+  customerName: string;
+  projectName: string;
+  projectArea: string;
+  materialName: string;
+  vehicleNo: string;
+  plateNo: string;
+  vehicleOwnership: string;
+  driverName: string;
+  deliveredQuantityM3: number;
+  distanceKm: number;
+  ticketStatus: DeliveryTicketStatus;
+  printStatus: string;
+}
+
+export interface TicketsReportTotals {
+  ticketCount: number;
+  activeTicketCount: number;
+  cancelledTicketCount: number;
+  deliveredQuantityM3: number;
+  totalDistanceKm: number;
+}
+
+export interface TicketsReportPage {
+  rows: TicketsReportRow[];
+  totalCount: number;
+}
+
 export interface EconomicFeasibilityFilters {
   fromDate: string;
   toDate: string;
@@ -201,7 +314,15 @@ export interface EconomicFeasibilityResult {
     totalDistanceKm: number;
     dieselLiters: number;
     dieselCost: number;
+    estimatedDieselLiters: number;
+    estimatedDieselCost: number;
+    actualFuelLiters: number;
+    actualFuelCost: number;
+    fuelSource: "ACTUAL" | "ESTIMATED";
     maintenanceCost: number;
+    maintenanceCostSource: "ACTUAL" | "MANUAL";
+    actualMaintenanceCost: number;
+    actualPartsCost: number;
     laborCost: number;
     electricityCost: number;
     otherOverheads: number;
@@ -257,6 +378,8 @@ export interface DashboardSummary {
   todayDeliveredQuantityM3: number;
   todayCementOutKg: number;
   cementBalanceKg: number;
+  unpostedOrdersCount: number;
+  unprintedTicketsCount: number;
   castingTrend?: Array<{ date: string; quantityM3: number; ticketCount: number }>;
   cementTrend?: Array<{ date: string; consumptionKg: number; purchasesKg: number }>;
   gradeDistribution?: Array<{ gradeName: string; quantityM3: number }>;
@@ -286,9 +409,16 @@ export class ReportRepository {
     const cementToday = this.sqlite
       .prepare(
         `
-        SELECT COALESCE(SUM(quantity_kg), 0) AS todayCementOutKg
+        SELECT COALESCE(SUM(
+          CASE
+            WHEN direction = 'OUT' AND movement_type = 'ORDER_POSTING' THEN quantity_kg
+            WHEN direction = 'IN' AND movement_type = 'ORDER_UNPOSTING' THEN -quantity_kg
+            WHEN direction = 'OUT' THEN quantity_kg
+            ELSE 0
+          END
+        ), 0) AS todayCementOutKg
         FROM cement_stock_movements
-        WHERE occurred_at = ? AND direction = 'OUT' AND affects_balance = 1
+        WHERE occurred_at = ? AND affects_balance = 1
       `
       )
       .get(today) as { todayCementOutKg: number };
@@ -303,11 +433,33 @@ export class ReportRepository {
       )
       .get() as { cementBalanceKg: number };
 
+    const unposted = this.sqlite
+      .prepare(
+        `
+        SELECT COUNT(*) AS count
+        FROM orders
+        WHERE posting_status IN ('DRAFT', 'UNPOSTED')
+      `
+      )
+      .get() as { count: number };
+
+    const unprinted = this.sqlite
+      .prepare(
+        `
+        SELECT COUNT(*) AS count
+        FROM delivery_tickets
+        WHERE print_status = 'NOT_PRINTED' AND status = 'ACTIVE'
+      `
+      )
+      .get() as { count: number };
+
     return {
       todayOrdersCount: ordersRow.todayOrdersCount,
       todayDeliveredQuantityM3: ordersRow.todayDeliveredQuantityM3,
       todayCementOutKg: cementToday.todayCementOutKg,
-      cementBalanceKg: balance.cementBalanceKg
+      cementBalanceKg: balance.cementBalanceKg,
+      unpostedOrdersCount: unposted.count,
+      unprintedTicketsCount: unprinted.count
     };
   }
 
@@ -331,11 +483,7 @@ export class ReportRepository {
           COALESCE(g.name, mix.name, '') AS concreteGradeName,
           dl.name AS delegateName,
           COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.delivered_quantity_m3 ELSE 0 END), 0) AS deliveredQuantityM3,
-          COALESCE((
-            SELECT SUM(m.quantity_kg)
-            FROM cement_stock_movements m
-            WHERE m.order_id = o.id AND m.movement_type = 'ORDER_POSTING' AND m.direction = 'OUT'
-          ), 0) AS cementConsumptionKg
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.delivered_quantity_m3 * COALESCE(g.cement_kg_per_m3, mix.cement_kg_per_m3, 0) ELSE 0 END), 0) AS cementConsumptionKg
         FROM orders o
         INNER JOIN customers c ON c.id = o.customer_id
         INNER JOIN projects p ON p.id = o.project_id
@@ -426,6 +574,69 @@ export class ReportRepository {
     }
 
     return { conditions, params };
+  }
+
+  public delegateReport(filters: DelegateReportFilters): DelegateReportRow[] {
+    const conditions = ["o.posting_status = 'POSTED'", "t.status = 'ACTIVE'"];
+    const params: string[] = [];
+
+    if (filters.fromDate) {
+      conditions.push("t.ticket_date >= ?");
+      params.push(filters.fromDate);
+    }
+    if (filters.toDate) {
+      conditions.push("t.ticket_date <= ?");
+      params.push(filters.toDate);
+    }
+    if (filters.delegateId) {
+      conditions.push("o.delegate_id = ?");
+      params.push(filters.delegateId);
+    }
+    if (filters.concreteGradeId) {
+      conditions.push("o.concrete_grade_id = ?");
+      params.push(filters.concreteGradeId);
+    }
+    if (filters.mixtureId) {
+      conditions.push("o.mixture_id = ?");
+      params.push(filters.mixtureId);
+    }
+
+    return this.sqlite
+      .prepare(
+        `
+          SELECT
+            o.id AS orderId,
+            o.order_no AS orderNo,
+            o.order_date AS orderDate,
+            MIN(t.ticket_date) AS firstTicketDate,
+            MAX(t.ticket_date) AS lastTicketDate,
+            o.delegate_id AS delegateId,
+            COALESCE(dl.name, 'دون مندوب') AS delegateName,
+            c.name AS customerName,
+            p.name AS projectName,
+            p.area AS projectArea,
+            CASE
+              WHEN g.id IS NOT NULL THEN 'GRADE'
+              WHEN mix.id IS NOT NULL THEN 'MIXTURE'
+              ELSE 'UNKNOWN'
+            END AS materialType,
+            COALESCE(g.id, mix.id) AS materialId,
+            COALESCE(g.name, mix.name, 'غير محدد') AS materialName,
+            COUNT(t.id) AS activeTicketCount,
+            COALESCE(SUM(t.delivered_quantity_m3), 0) AS deliveredQuantityM3
+          FROM orders o
+          INNER JOIN delivery_tickets t ON t.order_id = o.id
+          INNER JOIN customers c ON c.id = o.customer_id
+          INNER JOIN projects p ON p.id = o.project_id
+          LEFT JOIN delegates dl ON dl.id = o.delegate_id
+          LEFT JOIN concrete_grades g ON g.id = o.concrete_grade_id
+          LEFT JOIN mixtures mix ON mix.id = o.mixture_id
+          WHERE ${conditions.join(" AND ")}
+          GROUP BY o.id, o.delegate_id, dl.name, g.id, g.name, mix.id, mix.name
+          ORDER BY delegateName ASC, materialType ASC, materialName ASC, o.order_date ASC, o.order_no ASC
+        `
+      )
+      .all(...params) as DelegateReportRow[];
   }
 
   public cementMovements(fromDate: string, toDate: string): CementMovementReportRow[] {
@@ -551,7 +762,8 @@ export class ReportRepository {
           v.id AS vehicleId,
           v.vehicle_no AS vehicleNo,
           v.plate_no AS plateNo,
-          v.rental_owner_name AS rentalOwnerName,
+          v.model_name AS modelName,
+          COALESCE(NULLIF(t.rental_owner_name_snapshot, ''), v.rental_owner_name, '') AS rentalOwnerName,
           v.rental_start_date AS rentalStartDate,
           v.rental_end_date AS rentalEndDate,
           d.name AS driverName,
@@ -692,6 +904,253 @@ export class ReportRepository {
       `
       )
       .all(...params) as VehicleReportRow[];
+  }
+
+  public ordersReport(filters: OrdersReportFilters, pageSize: number, offset: number): OrdersReportPage {
+    const { whereSql, params } = this.buildOrdersReportWhere(filters);
+    const rows = this.sqlite
+      .prepare(
+        `
+        SELECT
+          o.id,
+          o.order_no AS orderNo,
+          o.order_date AS orderDate,
+          c.name AS customerName,
+          p.name AS projectName,
+          p.area AS projectArea,
+          COALESCE(g.name, mix.name, '') AS materialName,
+          o.requested_quantity_m3 AS requestedQuantityM3,
+          COALESCE(pt.name, o.pump_type, '') AS pumpType,
+          COALESCE(dl.name, '') AS delegateName,
+          o.posting_status AS postingStatus,
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN 1 ELSE 0 END), 0) AS activeTicketCount,
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.delivered_quantity_m3 ELSE 0 END), 0) AS deliveredQuantityM3
+        FROM orders o
+        INNER JOIN customers c ON c.id = o.customer_id
+        INNER JOIN projects p ON p.id = o.project_id
+        LEFT JOIN pump_types pt ON pt.id = o.pump_type_id
+        LEFT JOIN concrete_grades g ON g.id = o.concrete_grade_id
+        LEFT JOIN mixtures mix ON mix.id = o.mixture_id
+        LEFT JOIN delegates dl ON dl.id = o.delegate_id
+        LEFT JOIN delivery_tickets t ON t.order_id = o.id
+        ${whereSql}
+        GROUP BY o.id
+        ORDER BY o.order_date DESC, o.order_no DESC
+        LIMIT ? OFFSET ?
+      `
+      )
+      .all(...params, pageSize, offset) as OrdersReportRow[];
+
+    const totalCountRow = this.sqlite
+      .prepare(`SELECT COUNT(*) AS totalCount FROM orders o ${whereSql}`)
+      .get(...params) as { totalCount: number };
+
+    return { rows, totalCount: totalCountRow.totalCount };
+  }
+
+  public ordersReportTotals(filters: OrdersReportFilters): OrdersReportTotals {
+    const { whereSql, params } = this.buildOrdersReportWhere(filters);
+
+    return this.sqlite
+      .prepare(
+        `
+        SELECT
+          COUNT(DISTINCT o.id) AS orderCount,
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN 1 ELSE 0 END), 0) AS ticketCount,
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.delivered_quantity_m3 ELSE 0 END), 0) AS deliveredQuantityM3,
+          COALESCE(SUM(CASE WHEN o.posting_status = 'POSTED' AND t.status = 'ACTIVE' THEN t.delivered_quantity_m3 * COALESCE(g.cement_kg_per_m3, mix.cement_kg_per_m3, 0) ELSE 0 END), 0) AS cementConsumptionKg
+        FROM orders o
+        LEFT JOIN delivery_tickets t ON t.order_id = o.id
+        LEFT JOIN concrete_grades g ON g.id = o.concrete_grade_id
+        LEFT JOIN mixtures mix ON mix.id = o.mixture_id
+        ${whereSql}
+      `
+      )
+      .get(...params) as OrdersReportTotals;
+  }
+
+  private buildOrdersReportWhere(filters: OrdersReportFilters): { whereSql: string; conditions: string[]; params: Array<string | number> } {
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filters.fromDate) {
+      conditions.push("o.order_date >= ?");
+      params.push(filters.fromDate);
+    }
+    if (filters.toDate) {
+      conditions.push("o.order_date <= ?");
+      params.push(filters.toDate);
+    }
+    if (filters.orderNo) {
+      conditions.push("CAST(o.order_no AS TEXT) LIKE ?");
+      params.push(`%${filters.orderNo}%`);
+    }
+    if (filters.customerId) {
+      conditions.push("o.customer_id = ?");
+      params.push(filters.customerId);
+    }
+    if (filters.projectId) {
+      conditions.push("o.project_id = ?");
+      params.push(filters.projectId);
+    }
+    if (filters.concreteGradeId) {
+      conditions.push("o.concrete_grade_id = ?");
+      params.push(filters.concreteGradeId);
+    }
+    if (filters.mixtureId) {
+      conditions.push("o.mixture_id = ?");
+      params.push(filters.mixtureId);
+    }
+    if (filters.postingStatus === "NOT_POSTED") {
+      conditions.push("o.posting_status IN ('DRAFT', 'UNPOSTED')");
+    } else if (filters.postingStatus) {
+      conditions.push("o.posting_status = ?");
+      params.push(filters.postingStatus);
+    }
+
+    return {
+      whereSql: conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "",
+      conditions,
+      params
+    };
+  }
+
+  public unpostedOrdersReport(filters: OrdersReportFilters): Array<{ id: string; orderNo: number }> {
+    const { whereSql, params } = this.buildOrdersReportWhere(filters);
+    const unpostedSql = whereSql
+      ? `${whereSql} AND o.posting_status IN ('DRAFT', 'UNPOSTED')`
+      : "WHERE o.posting_status IN ('DRAFT', 'UNPOSTED')";
+
+    return this.sqlite
+      .prepare(
+        `
+        SELECT o.id, o.order_no AS orderNo
+        FROM orders o
+        ${unpostedSql}
+        ORDER BY o.order_date ASC, o.order_no ASC
+      `
+      )
+      .all(...params) as Array<{ id: string; orderNo: number }>;
+  }
+
+  public ticketsReport(filters: TicketsReportFilters, pageSize: number, offset: number): TicketsReportPage {
+    const { whereSql, params } = this.buildTicketsReportWhere(filters);
+    const rows = this.sqlite
+      .prepare(
+        `
+        SELECT
+          t.id,
+          t.ticket_no AS ticketNo,
+          t.ticket_date AS ticketDate,
+          t.departure_time AS departureTime,
+          o.id AS orderId,
+          o.order_no AS orderNo,
+          c.name AS customerName,
+          p.name AS projectName,
+          p.area AS projectArea,
+          COALESCE(g.name, mix.name, '') AS materialName,
+          v.vehicle_no AS vehicleNo,
+          v.plate_no AS plateNo,
+          t.vehicle_ownership AS vehicleOwnership,
+          d.name AS driverName,
+          t.delivered_quantity_m3 AS deliveredQuantityM3,
+          t.ticket_distance_snapshot_km AS distanceKm,
+          t.status AS ticketStatus,
+          t.print_status AS printStatus
+        FROM delivery_tickets t
+        INNER JOIN orders o ON o.id = t.order_id
+        INNER JOIN customers c ON c.id = o.customer_id
+        INNER JOIN projects p ON p.id = o.project_id
+        INNER JOIN vehicles v ON v.id = t.vehicle_id
+        INNER JOIN drivers d ON d.id = t.driver_id
+        LEFT JOIN concrete_grades g ON g.id = o.concrete_grade_id
+        LEFT JOIN mixtures mix ON mix.id = o.mixture_id
+        ${whereSql}
+        ORDER BY t.ticket_date DESC, t.ticket_no DESC
+        LIMIT ? OFFSET ?
+      `
+      )
+      .all(...params, pageSize, offset) as TicketsReportRow[];
+
+    const totalCountRow = this.sqlite
+      .prepare(
+        `
+        SELECT COUNT(*) AS totalCount
+        FROM delivery_tickets t
+        INNER JOIN orders o ON o.id = t.order_id
+        ${whereSql}
+      `
+      )
+      .get(...params) as { totalCount: number };
+
+    return { rows, totalCount: totalCountRow.totalCount };
+  }
+
+  public ticketsReportTotals(filters: TicketsReportFilters): TicketsReportTotals {
+    const { whereSql, params } = this.buildTicketsReportWhere(filters);
+    return this.sqlite
+      .prepare(
+        `
+        SELECT
+          COUNT(*) AS ticketCount,
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN 1 ELSE 0 END), 0) AS activeTicketCount,
+          COALESCE(SUM(CASE WHEN t.status = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelledTicketCount,
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.delivered_quantity_m3 ELSE 0 END), 0) AS deliveredQuantityM3,
+          COALESCE(SUM(CASE WHEN t.status = 'ACTIVE' THEN t.ticket_distance_snapshot_km ELSE 0 END), 0) AS totalDistanceKm
+        FROM delivery_tickets t
+        INNER JOIN orders o ON o.id = t.order_id
+        ${whereSql}
+      `
+      )
+      .get(...params) as TicketsReportTotals;
+  }
+
+  private buildTicketsReportWhere(filters: TicketsReportFilters): { whereSql: string; conditions: string[]; params: Array<string | number> } {
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filters.fromDate) {
+      conditions.push("t.ticket_date >= ?");
+      params.push(filters.fromDate);
+    }
+    if (filters.toDate) {
+      conditions.push("t.ticket_date <= ?");
+      params.push(filters.toDate);
+    }
+    if (filters.ticketNo) {
+      conditions.push("CAST(t.ticket_no AS TEXT) LIKE ?");
+      params.push(`%${filters.ticketNo}%`);
+    }
+    if (filters.orderNo) {
+      conditions.push("CAST(o.order_no AS TEXT) LIKE ?");
+      params.push(`%${filters.orderNo}%`);
+    }
+    if (filters.customerId) {
+      conditions.push("o.customer_id = ?");
+      params.push(filters.customerId);
+    }
+    if (filters.projectId) {
+      conditions.push("o.project_id = ?");
+      params.push(filters.projectId);
+    }
+    if (filters.vehicleId) {
+      conditions.push("t.vehicle_id = ?");
+      params.push(filters.vehicleId);
+    }
+    if (filters.driverId) {
+      conditions.push("t.driver_id = ?");
+      params.push(filters.driverId);
+    }
+    if (filters.ticketStatus) {
+      conditions.push("t.status = ?");
+      params.push(filters.ticketStatus);
+    }
+
+    return {
+      whereSql: conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "",
+      conditions,
+      params
+    };
   }
 
   public pumpReport(filters: PumpReportFilters): PumpReportRow[] {
@@ -879,11 +1338,15 @@ export class ReportRepository {
     const cementStockMovement = this.sqlite
       .prepare(
         `
-        SELECT COALESCE(SUM(quantity_kg), 0) AS totalKg
+        SELECT COALESCE(SUM(
+          CASE
+            WHEN direction = 'OUT' AND movement_type = 'ORDER_POSTING' THEN quantity_kg
+            WHEN direction = 'IN' AND movement_type = 'ORDER_UNPOSTING' THEN -quantity_kg
+            ELSE 0
+          END
+        ), 0) AS totalKg
         FROM cement_stock_movements
-        WHERE direction = 'OUT'
-          AND movement_type = 'ORDER_POSTING'
-          AND affects_balance = 1
+        WHERE affects_balance = 1
           AND occurred_at >= ?
           AND occurred_at <= ?
       `
@@ -893,12 +1356,32 @@ export class ReportRepository {
     const maintenanceRecords = this.sqlite
       .prepare(
         `
-        SELECT COUNT(*) AS count
-        FROM vehicle_oil_changes
-        WHERE changed_at >= ? AND changed_at <= ?
+        SELECT COUNT(*) AS count, COALESCE(SUM(cost), 0) AS cost
+        FROM vehicle_maintenance_records
+        WHERE status = 'ACTIVE' AND performed_at >= ? AND performed_at <= ?
       `
       )
-      .get(filters.fromDate, filters.toDate) as { count: number };
+      .get(filters.fromDate, filters.toDate) as { count: number; cost: number };
+
+    const partsRecords = this.sqlite
+      .prepare(
+        `
+        SELECT COUNT(*) AS count, COALESCE(SUM(cost), 0) AS cost
+        FROM vehicle_asset_parts
+        WHERE status <> 'VOIDED' AND installed_at >= ? AND installed_at <= ?
+      `
+      )
+      .get(filters.fromDate, filters.toDate) as { count: number; cost: number };
+
+    const fleetFuel = this.sqlite
+      .prepare(
+        `
+        SELECT COUNT(*) AS count, COALESCE(SUM(liters_filled), 0) AS liters, COALESCE(SUM(total_cost), 0) AS cost
+        FROM vehicle_daily_fuel_entries
+        WHERE status = 'ACTIVE' AND fuel_date >= ? AND fuel_date <= ?
+      `
+      )
+      .get(filters.fromDate, filters.toDate) as { count: number; liters: number; cost: number };
 
     const totalM3 = byMaterial.reduce((sum, row) => sum + row.totalM3, 0);
     const totalDistanceKm = byMaterial.reduce((sum, row) => sum + row.totalDistanceKm, 0);
@@ -906,12 +1389,20 @@ export class ReportRepository {
     const cementCost = totalCementKg * filters.cementKgPrice;
     const totalAggregateM3 = byMaterial.reduce((sum, row) => sum + row.aggregateM3, 0);
     const aggregateCost = byMaterial.reduce((sum, row) => sum + row.aggregateCost, 0);
-    const dieselLiters =
+    const estimatedDieselLiters =
       totalDistanceKm * filters.vehicleFuelRateLiterPerKm +
       totalM3 * filters.plantDieselLiterPerM3 +
       totalM3 * filters.pumpDieselLiterPerM3;
-    const dieselCost = dieselLiters * filters.dieselLiterPrice;
-    const maintenanceCost = filters.maintenanceCostFromTo;
+    const estimatedDieselCost = estimatedDieselLiters * filters.dieselLiterPrice;
+    const fuelSource: "ACTUAL" | "ESTIMATED" = fleetFuel.count > 0 ? "ACTUAL" : "ESTIMATED";
+    const dieselLiters = fuelSource === "ACTUAL" ? fleetFuel.liters : estimatedDieselLiters;
+    const dieselCost = fuelSource === "ACTUAL" ? fleetFuel.cost : estimatedDieselCost;
+    const actualMaintenanceCost = maintenanceRecords.cost;
+    const actualPartsCost = partsRecords.cost;
+    const maintenanceCostSource: "ACTUAL" | "MANUAL" =
+      maintenanceRecords.count > 0 || partsRecords.count > 0 ? "ACTUAL" : "MANUAL";
+    const maintenanceCost =
+      maintenanceCostSource === "ACTUAL" ? actualMaintenanceCost + actualPartsCost : filters.maintenanceCostFromTo;
     const totalCost =
       cementCost +
       aggregateCost +
@@ -930,7 +1421,7 @@ export class ReportRepository {
     return {
       fromDate: filters.fromDate,
       toDate: filters.toDate,
-      note: "تحليل جدوى تقديري وليس حساباً محاسبياً رسمياً.",
+      note: "تحليل جدوى تقديري وليس حساباً محاسبياً رسمياً. يُستخدم المازوت والصيانة والقطع الفعلية من وحدة الأسطول عند توفرها.",
       totals: {
         totalM3,
         totalCementKg,
@@ -941,7 +1432,15 @@ export class ReportRepository {
         totalDistanceKm,
         dieselLiters,
         dieselCost,
+        estimatedDieselLiters,
+        estimatedDieselCost,
+        actualFuelLiters: fleetFuel.liters,
+        actualFuelCost: fleetFuel.cost,
+        fuelSource,
         maintenanceCost,
+        maintenanceCostSource,
+        actualMaintenanceCost,
+        actualPartsCost,
         laborCost: filters.laborCost,
         electricityCost: filters.electricityCost,
         otherOverheads: filters.otherOverheads,
@@ -952,7 +1451,7 @@ export class ReportRepository {
         costPerM3,
         profitPerM3,
         profitMarginPercent,
-        maintenanceRecordsCount: maintenanceRecords.count
+        maintenanceRecordsCount: maintenanceRecords.count + partsRecords.count
       },
       byMaterial,
       byVehicle
@@ -1002,8 +1501,15 @@ export class ReportRepository {
         `
         SELECT
           occurred_at AS date,
-          COALESCE(SUM(CASE WHEN direction = 'OUT' THEN quantity_kg ELSE 0 END), 0) AS consumptionKg,
-          COALESCE(SUM(CASE WHEN direction = 'IN' THEN quantity_kg ELSE 0 END), 0) AS purchasesKg
+          COALESCE(SUM(
+            CASE
+              WHEN direction = 'OUT' AND movement_type = 'ORDER_POSTING' THEN quantity_kg
+              WHEN direction = 'IN' AND movement_type = 'ORDER_UNPOSTING' THEN -quantity_kg
+              WHEN direction = 'OUT' THEN quantity_kg
+              ELSE 0
+            END
+          ), 0) AS consumptionKg,
+          COALESCE(SUM(CASE WHEN movement_type = 'PURCHASE' THEN quantity_kg ELSE 0 END), 0) AS purchasesKg
         FROM cement_stock_movements
         WHERE affects_balance = 1 AND occurred_at IN (${placeholders})
         GROUP BY occurred_at

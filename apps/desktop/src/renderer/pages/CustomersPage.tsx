@@ -37,7 +37,7 @@ export function CustomersPage(): JSX.Element {
       canCreate={auth.has("orders.create")}
       canEdit={auth.has("orders.edit")}
       canDisable={auth.has("orders.delete")}
-      canDelete={auth.has("orders.delete")}
+      canDelete={auth.isAdmin}
     />
   );
 }

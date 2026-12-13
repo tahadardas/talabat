@@ -6,6 +6,9 @@ export interface RuntimeConfig {
   mode: RuntimeMode;
   serverPort: number;
   remoteUrl: string;
+  serverId?: string;
+  serverName?: string;
+  recoveryKey?: string;
 }
 
 export interface LanServerStatus {
@@ -27,7 +30,9 @@ export interface UserSession {
   username: string;
   displayName: string;
   roleId: string;
+  roleName: string;
   permissions: PermissionCode[];
+  mustChangePassword?: boolean;
 }
 
 export interface LoginResult {
@@ -66,6 +71,7 @@ export interface Vehicle {
   id: string;
   vehicleNo: string;
   plateNo: string;
+  modelName: string;
   type: string;
   typeLabel: string;
   ownership: string;
@@ -168,6 +174,8 @@ export interface OrderDetails {
     postingStatus: string;
   };
   customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
   projectName: string;
   projectArea: string;
   projectAddress: string;
@@ -215,6 +223,8 @@ export interface DashboardSummary {
   todayCementOutKg: number;
   cementBalanceKg: number;
   oilAttentionCount: number;
+  unpostedOrdersCount: number;
+  unprintedTicketsCount: number;
   castingTrend?: Array<{ date: string; quantityM3: number; ticketCount: number }>;
   cementTrend?: Array<{ date: string; consumptionKg: number; purchasesKg: number }>;
   gradeDistribution?: Array<{ gradeName: string; quantityM3: number }>;
@@ -228,10 +238,12 @@ export interface DashboardSummary {
 
 export interface OrdersDaySummary {
   orderCount: number;
+  ticketCount: number;
   totalRequestedQuantityM3: number;
   totalDeliveredQuantityM3: number;
   totalCementConsumptionKg: number;
   cementBalanceKg: number;
+  serverToday: string;
 }
 
 export interface CementMovement {
@@ -261,6 +273,8 @@ export interface AccountantOrderRow {
   deliveredQuantityM3: number;
   cementConsumptionKg: number;
   customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
   projectName: string;
   projectArea: string;
   projectAddress: string;
@@ -280,6 +294,7 @@ export interface CementPurchaseReportRow {
 export interface AccountantReport {
   companyNameAr: string;
   companyNameEn: string;
+  companyLogo: string;
   orders: AccountantOrderRow[];
   totals: {
     deliveredQuantityM3: number;
@@ -289,12 +304,21 @@ export interface AccountantReport {
   cementMovements: CementMovement[];
   cementPurchases: CementPurchaseReportRow[];
   cementBalanceKg: number;
+  fleetCosts?: {
+    fuelCost: number;
+    maintenanceCost: number;
+    partsCost: number;
+    totalCost: number;
+    totalDistanceKm: number;
+    litersFilled: number;
+  };
 }
 
 export interface VehicleReportRow {
   vehicleId: string;
   vehicleNo: string;
   plateNo: string;
+  modelName: string;
   driverId: string;
   driverName: string;
   orderId: string;
@@ -319,6 +343,7 @@ export interface VehicleReportByVehicleRow {
   vehicleId: string;
   vehicleNo: string;
   plateNo: string;
+  modelName: string;
   totalOrderCount: number;
   totalTicketCount: number;
   totalDeliveredQuantityM3: number;
@@ -336,6 +361,70 @@ export interface VehicleReport {
     averageDistanceKm: number;
   };
   byVehicle: VehicleReportByVehicleRow[];
+}
+
+export interface OrdersReportRow {
+  id: string;
+  orderNo: number;
+  orderDate: string;
+  customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  projectName: string;
+  projectArea: string;
+  materialName: string;
+  requestedQuantityM3: number;
+  deliveredQuantityM3: number;
+  activeTicketCount: number;
+  pumpType: string;
+  delegateName: string;
+  postingStatus: string;
+}
+
+export interface OrdersReport {
+  rows: OrdersReportRow[];
+  totalCount: number;
+  totals: {
+    orderCount: number;
+    ticketCount: number;
+    deliveredQuantityM3: number;
+    cementConsumptionKg: number;
+  };
+}
+
+export interface TicketsReportRow {
+  id: string;
+  ticketNo: number;
+  ticketDate: string;
+  departureTime: string;
+  orderId: string;
+  orderNo: number;
+  customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  projectName: string;
+  projectArea: string;
+  materialName: string;
+  vehicleNo: string;
+  plateNo: string;
+  vehicleOwnership: string;
+  driverName: string;
+  deliveredQuantityM3: number;
+  distanceKm: number;
+  ticketStatus: string;
+  printStatus: string;
+}
+
+export interface TicketsReport {
+  rows: TicketsReportRow[];
+  totalCount: number;
+  totals: {
+    ticketCount: number;
+    activeTicketCount: number;
+    cancelledTicketCount: number;
+    deliveredQuantityM3: number;
+    totalDistanceKm: number;
+  };
 }
 
 export interface PumpReportRow {
@@ -447,7 +536,15 @@ export interface EconomicFeasibilityReport {
     totalDistanceKm: number;
     dieselLiters: number;
     dieselCost: number;
+    estimatedDieselLiters: number;
+    estimatedDieselCost: number;
+    actualFuelLiters: number;
+    actualFuelCost: number;
+    fuelSource: "ACTUAL" | "ESTIMATED";
     maintenanceCost: number;
+    maintenanceCostSource: "ACTUAL" | "MANUAL";
+    actualMaintenanceCost: number;
+    actualPartsCost: number;
     laborCost: number;
     electricityCost: number;
     otherOverheads: number;
@@ -478,6 +575,8 @@ export interface RentalVehicleReportRow {
   driverName: string;
   orderNo: number;
   customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
   projectName: string;
   projectArea: string;
   deliveredQuantityM3: number;
@@ -489,6 +588,8 @@ export interface RentalPumpReportRow {
   orderNo: number;
   orderDate: string;
   customerName: string;
+  customerPhone?: string;
+  customerAddress?: string;
   projectName: string;
   projectArea: string;
   pumpTypeName: string;

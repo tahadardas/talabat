@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ColumnDef } from "@tanstack/react-table";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { AlertTriangle, Edit, FilePlus2, Printer, RefreshCw, RotateCcw, Send, Truck, ChevronDown, ChevronUp, Filter, Eye, EyeOff, Trash2, Edit3, FileText } from "lucide-react";
-import { DataTable } from "../components/DataTable";
-import { Button, Field, Input, Modal, PageTitle, Select, StatCard, Textarea } from "../components/ui";
-import { invokeApi } from "../lib/api";
+import { RefreshCw, Eye, EyeOff, Printer } from "lucide-react";
+import defaultBrandLogoUrl from "../assets/ready-mix-logo.png?inline";
+import { buildDailyOrdersHtml } from "../lib/printDocuments";
+import { Button, Field, Input, Modal, PageTitle, Select, Textarea } from "../components/ui";
+import { invokeApi, invokeLocalApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { cn } from "../lib/cn";
 import { CustomerCombobox } from "../components/search/CustomerCombobox";
@@ -19,6 +19,23 @@ import { CastElementCombobox } from "../components/search/CastElementCombobox";
 import { DelegateCombobox } from "../components/search/DelegateCombobox";
 import { PumpTypeCombobox } from "../components/search/PumpTypeCombobox";
 import { MixtureCombobox } from "../components/search/MixtureCombobox";
+import { useToast } from "../components/ToastProvider";
+import { ErrorBanner } from "../components/ErrorBanner";
+import { APP_SHORTCUT_EVENT } from "../lib/keyboardShortcuts";
+import { applyPageSetup } from "@ready-mix/shared";
+
+// Modular Subcomponents
+import { OrdersStatsPanel } from "./orders/OrdersStatsPanel";
+import { OrdersFiltersPanel } from "./orders/OrdersFiltersPanel";
+import { OrdersActionsBar } from "./orders/OrdersActionsBar";
+import { OrdersTable } from "./orders/OrdersTable";
+import { TicketsTable } from "./orders/TicketsTable";
+import { CustomerDeliveriesReportModal } from "./orders/CustomerDeliveriesReportModal";
+import { DeleteSafetyDialog, type DeleteDialogState, type DeleteSafetyResult } from "./orders/DeleteSafetyDialog";
+import { OrderContextMenu } from "./orders/OrderContextMenu";
+import { TicketContextMenu } from "./orders/TicketContextMenu";
+
+import { formatNumber, translateErrorMessage, ownershipFromVehicleMetadata } from "./orders/utils";
 import type { BootstrapData, DeliveryTicket, OrderDetails, OrderListRow, OrdersDaySummary, RenderedDocument } from "../lib/types";
 import type { SearchNavigationTarget } from "../components/Layout";
 
@@ -26,10 +43,10 @@ const today = new Date().toISOString().slice(0, 10);
 
 const orderSchema = z.object({
   orderDate: z.string().min(1, "التاريخ مطلوب"),
-  customerId: z.string().min(1, "الزبون مطلوب").uuid("الزبون غير صالح"),
-  projectId: z.string().min(1, "المشروع مطلوب").uuid("المشروع غير صالح"),
-  concreteGradeId: z.preprocess((val) => val === "" ? null : val, z.string().uuid("العيار غير صالح").nullable().optional()),
-  mixtureId: z.preprocess((val) => val === "" ? null : val, z.string().uuid("الخلطة غير صالحة").nullable().optional()),
+  customerId: z.string().trim().min(1, "الزبون مطلوب"),
+  projectId: z.string().trim().min(1, "المشروع مطلوب"),
+  concreteGradeId: z.preprocess((val) => val === "" ? null : val, z.string().trim().min(1, "العيار غير صالح").nullable().optional()),
+  mixtureId: z.preprocess((val) => val === "" ? null : val, z.string().trim().min(1, "الخلطة غير صالحة").nullable().optional()),
   requestedQuantityM3: z.preprocess(
     (val) => (val === "" || val === null || val === undefined ? undefined : Number(val)),
     z.number({ message: "الكمية المطلوبة مطلوبة" }).positive("الكمية المطلوبة يجب أن تكون أكبر من صفر")
@@ -39,9 +56,9 @@ const orderSchema = z.object({
     z.number({ message: "المسافة مطلوبة" }).positive("المسافة يجب أن تكون أكبر من صفر")
   ),
   pumpType: z.string().optional().default(""),
-  pumpTypeId: z.preprocess((val) => val === "" ? null : val, z.string().uuid().nullable().optional()),
-  delegateId: z.preprocess((val) => val === "" ? null : val, z.string().uuid().nullable().optional()),
-  castElementId: z.preprocess((val) => val === "" ? null : val, z.string().uuid().nullable().optional()),
+  pumpTypeId: z.preprocess((val) => val === "" ? null : val, z.string().trim().min(1).nullable().optional()),
+  delegateId: z.preprocess((val) => val === "" ? null : val, z.string().trim().min(1).nullable().optional()),
+  castElementId: z.preprocess((val) => val === "" ? null : val, z.string().trim().min(1).nullable().optional()),
   pumpOwnership: z.enum(["owned", "rented"], { 
     message: "ملكية المضخة مطلوبة"
   })
@@ -58,9 +75,9 @@ const orderSchema = z.object({
 const ticketSchema = z.object({
   ticketDate: z.string().min(1, "التاريخ مطلوب"),
   departureTime: z.string().min(1, "وقت المغادرة مطلوب"),
-  vehicleId: z.string().uuid("السيارة غير صالحة"),
+  vehicleId: z.string().trim().min(1, "السيارة مطلوبة"),
   vehicleOwnership: z.enum(["owned", "rented"]).default("owned"),
-  driverId: z.string().uuid("السائق غير صالح"),
+  driverId: z.string().trim().min(1, "السائق مطلوب"),
   deliveredQuantityM3: z.preprocess(
     (val) => (val === "" || val === null || val === undefined ? undefined : Number(val)),
     z.number({ message: "الكمية مطلوبة" }).positive("الكمية يجب أن تكون أكبر من صفر")
@@ -99,32 +116,13 @@ interface ContextMenuState {
   data: any;
 }
 
-interface DeleteBlocker {
-  type: string;
-  label: string;
-  count: number;
-  examples: string[];
-}
-
-interface DeleteSafetyResult {
-  canDelete: boolean;
-  blockers: DeleteBlocker[];
-}
-
-interface DeleteDialogState {
-  type: "order" | "ticket";
-  id: string;
-  title: string;
-  loading: boolean;
-  safety: DeleteSafetyResult | null;
-  printedWarning?: string;
-}
-
 export function OrdersPage({ navigationTarget = null }: { navigationTarget?: SearchNavigationTarget | null }): JSX.Element {
   const auth = useAuth();
+  const toast = useToast();
   const client = useQueryClient();
   const ordersSectionRef = useRef<HTMLElement | null>(null);
   const ticketsSectionRef = useRef<HTMLElement | null>(null);
+  
   const [selectedDate, setSelectedDate] = useState(today);
   const [orderSearch, setOrderSearch] = useState("");
   const [filterPostingStatus, setFilterPostingStatus] = useState("");
@@ -132,8 +130,10 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
   const [filterProjectId, setFilterProjectId] = useState("");
   const [filterPumpTypeId, setFilterPumpTypeId] = useState("");
   const [filterMaterialKey, setFilterMaterialKey] = useState("");
+  
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [ticketModalOpen, setTicketModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<OrderDetails | null>(null);
@@ -141,25 +141,30 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
   const [unpostOrderId, setUnpostOrderId] = useState<string | null>(null);
   const [postAllConfirmOpen, setPostAllConfirmOpen] = useState(false);
   const [preview, setPreview] = useState<RenderedDocument | null>(null);
+  
+  const [bannerError, setBannerError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  
   const [quickAddCustomerOpen, setQuickAddCustomerOpen] = useState(false);
   const [quickAddCustomerName, setQuickAddCustomerName] = useState("");
   const [noProjectWarningOpen, setNoProjectWarningOpen] = useState(false);
   const [quickAddProjectOpen, setQuickAddProjectOpen] = useState(false);
-  const [lastCreatedCustomerId, setLastCreatedCustomerId] = useState<string | null>(null);
-  const [showFilters, setShowFilters] = useState(true);
+  const [quickAddProjectName, setQuickAddProjectName] = useState("");
+  
+  const [showFilters, setShowFilters] = useState(false);
   const [showStats, setShowStats] = useState(true);
   const [pendingSearchFocus, setPendingSearchFocus] = useState<PendingSearchFocus | null>(null);
   const [searchFocusMessage, setSearchFocusMessage] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialogState | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  
   const [statementModalOpen, setStatementModalOpen] = useState(false);
   const [statementCustomerId, setStatementCustomerId] = useState("");
   const [statementCustomerName, setStatementCustomerName] = useState("");
   const [statementOrders, setStatementOrders] = useState<OrderListRow[]>([]);
   const [statementLoading, setStatementLoading] = useState(false);
-  const [printingStatement, setPrintingStatement] = useState(false);
 
   const bootstrap = useQuery({
     queryKey: ["bootstrap"],
@@ -360,6 +365,21 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
     }
   });
 
+  const printDailyTable = useMutation({
+    mutationFn: async () => {
+      const settings = bootstrap.data?.settings;
+      if (!settings) throw new Error("إعدادات الشركة غير متوفرة للطباعة.");
+      await invokeLocalApi("print.html", {
+        html: buildDailyOrdersHtml({ settings, orders: orders.data ?? [], date: selectedDate, fallbackLogoSource: defaultBrandLogoUrl }),
+        pageSize: "A4",
+        orientation: "portrait",
+        marginMm: 8,
+        silent: false
+      });
+    },
+    onError: (mutationError: Error) => toast.showToast(mutationError.message || "تعذرت طباعة جدول اليوم.", "error")
+  });
+
   const invalidateOperationalData = async (): Promise<void> => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ["orders"] }),
@@ -377,8 +397,12 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       setOrderModalOpen(false);
       setEditingOrder(null);
       await invalidateOperationalData();
+      toast.showToast(editingOrder ? "تم تعديل الطلبية بنجاح" : "تم إنشاء الطلبية بنجاح", "success");
     },
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const createCustomer = useMutation({
@@ -387,8 +411,11 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       setQuickAddCustomerOpen(false);
       await client.invalidateQueries({ queryKey: ["bootstrap"] });
       orderForm.setValue("customerId", newCustomer.id);
-      setLastCreatedCustomerId(newCustomer.id);
       setNoProjectWarningOpen(true);
+      toast.showToast("تم إضافة الزبون بنجاح", "success");
+    },
+    onError: (mutationError) => {
+      toast.showToast((mutationError as Error).message || "تعذر إضافة الزبون", "error");
     }
   });
 
@@ -398,6 +425,10 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       setQuickAddProjectOpen(false);
       await client.invalidateQueries({ queryKey: ["bootstrap"] });
       orderForm.setValue("projectId", newProject.id);
+      toast.showToast("تم إضافة المشروع بنجاح", "success");
+    },
+    onError: (mutationError) => {
+      toast.showToast((mutationError as Error).message || "تعذر إضافة المشروع", "error");
     }
   });
 
@@ -410,8 +441,12 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
     onSuccess: async () => {
       setTicketModalOpen(false);
       await invalidateOperationalData();
+      toast.showToast("تم إضافة الإيصال بنجاح", "success");
     },
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const updateTicket = useMutation({
@@ -420,8 +455,12 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
     onSuccess: async () => {
       setEditingTicket(null);
       await invalidateOperationalData();
+      toast.showToast("تم تعديل الإيصال بنجاح", "success");
     },
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const postMutation = useMutation({
@@ -430,8 +469,14 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       setError(null);
       setNotice(null);
     },
-    onSuccess: invalidateOperationalData,
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onSuccess: async () => {
+      await invalidateOperationalData();
+      toast.showToast("تم ترحيل الطلبية بنجاح", "success");
+    },
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const postAllMutation = useMutation({
@@ -447,16 +492,20 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       if (result.failed.length > 0) {
         const failedOrders = result.failed.map((row) => row.orderNo).join(", ");
         setError(`تم ترحيل ${result.postedCount} طلبية، وتعذر ترحيل ${result.failed.length} طلبية: ${failedOrders}`);
+        toast.showToast(`تم ترحيل ${result.postedCount} طلبية، وتعذر ترحيل ${result.failed.length}`, "warning");
         return;
       }
 
-      setNotice(
-        result.postedCount > 0
-          ? `تم ترحيل ${result.postedCount} طلبية بنجاح.`
-          : "لا توجد طلبيات غير مرحلة ضمن النتائج الحالية."
-      );
+      const msg = result.postedCount > 0
+        ? `تم ترحيل ${result.postedCount} طلبية بنجاح.`
+        : "لا توجد طلبيات غير مرحلة ضمن النتائج الحالية.";
+      setNotice(msg);
+      toast.showToast(msg, "success");
     },
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const unpostMutation = useMutation({
@@ -464,45 +513,78 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
     onSuccess: async () => {
       setUnpostOrderId(null);
       await invalidateOperationalData();
+      toast.showToast("تم إلغاء ترحيل الطلبية بنجاح", "success");
     },
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const previewMutation = useMutation({
     mutationFn: (ticketId: string) => invokeApi<RenderedDocument>("tickets.preview", auth.token ?? undefined, ticketId),
     onSuccess: setPreview,
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const printMutation = useMutation({
-    mutationFn: (ticketId: string) => invokeApi<RenderedDocument>("tickets.print", auth.token ?? undefined, ticketId),
-    onSuccess: invalidateOperationalData,
-    onError: (mutationError) => setError((mutationError as Error).message)
+    mutationFn: async (ticketId: string) => {
+      const rendered = await invokeApi<RenderedDocument>("tickets.printPrepare", auth.token ?? undefined, ticketId);
+      await invokeLocalApi("print.html", {
+        html: rendered.html,
+        pageSize: rendered.paperSize,
+        orientation: rendered.orientation,
+        marginMm: rendered.marginMm,
+        silent: true
+      });
+      await invokeApi<boolean>("tickets.confirmPrinted", auth.token ?? undefined, ticketId);
+      return rendered;
+    },
+    onSuccess: async () => {
+      await invalidateOperationalData();
+      toast.showToast("تم إرسال أمر الطباعة وتحديث الإيصال", "success");
+    },
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const deleteOrderMutation = useMutation({
-    mutationFn: (id: string) => invokeApi("orders.delete", auth.token ?? undefined, id),
+    mutationFn: (request: { id: string; reason: string }) => invokeApi("orders.delete", auth.token ?? undefined, request),
     onSuccess: async () => {
       setSelectedOrderId(null);
       setDeleteDialog(null);
       await invalidateOperationalData();
       setNotice("تم حذف الطلبية بنجاح.");
+      toast.showToast("تم حذف الطلبية بنجاح", "success");
     },
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const deleteTicketMutation = useMutation({
-    mutationFn: (id: string) => invokeApi("tickets.delete", auth.token ?? undefined, id),
+    mutationFn: (request: { id: string; reason: string }) => invokeApi("tickets.delete", auth.token ?? undefined, request),
     onSuccess: async () => {
       setSelectedTicketId(null);
       setDeleteDialog(null);
       await invalidateOperationalData();
       setNotice("تم حذف الإيصال بنجاح.");
+      toast.showToast("تم حذف الإيصال بنجاح", "success");
     },
-    onError: (mutationError) => setError((mutationError as Error).message)
+    onError: (mutationError) => {
+      setError((mutationError as Error).message);
+      toast.showToast((mutationError as Error).message, "error");
+    }
   });
 
   const triggerDeleteOrder = async (order: OrderListRow): Promise<void> => {
+    setDeleteReason("");
     const initialState: DeleteDialogState = {
       type: "order",
       id: order.id,
@@ -523,6 +605,7 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
   };
 
   const triggerDeleteTicket = async (ticket: DeliveryTicket): Promise<void> => {
+    setDeleteReason("");
     const printedWarning =
       ticket.printStatus !== "NOT_PRINTED" || ticket.printCount > 0
         ? "تنبيه: هذا الإيصال مطبوع سابقاً. الحذف النهائي مسموح فقط إذا كانت طلبيته غير مرحلة."
@@ -547,15 +630,6 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
     }
   };
 
-
-  const filterProjects = useMemo(() => {
-    const projects = bootstrap.data?.projects ?? [];
-    if (!filterCustomerId) {
-      return projects;
-    }
-    return projects.filter((project) => project.customerId === filterCustomerId);
-  }, [bootstrap.data?.projects, filterCustomerId]);
-
   const clearOrderFilters = (): void => {
     setOrderSearch("");
     setFilterPostingStatus("");
@@ -567,134 +641,37 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
 
   const selectedDetails = details.data;
   const selectedTicket = selectedDetails?.tickets.find((ticket) => ticket.id === selectedTicketId) ?? null;
+  const serverToday = summary.data?.serverToday;
+  const selectedOrderIsHistorical = Boolean(
+    selectedDetails && serverToday && selectedDetails.order.orderDate < serverToday && !auth.isAdmin
+  );
+  const selectedTicketIsHistorical = Boolean(
+    selectedTicket && serverToday && selectedTicket.ticketDate < serverToday && !auth.isAdmin
+  );
+  
   const postableOrderCount = (orders.data ?? []).filter(
     (order) => order.postingStatus === "DRAFT" || order.postingStatus === "UNPOSTED"
   ).length;
+  
   const canModifySelectedTickets = Boolean(
-    selectedDetails && (selectedDetails.order.postingStatus === "DRAFT" || selectedDetails.order.postingStatus === "UNPOSTED")
+    selectedDetails && !selectedOrderIsHistorical && (selectedDetails.order.postingStatus === "DRAFT" || selectedDetails.order.postingStatus === "UNPOSTED")
   );
+  
   const canEditSelected = Boolean(
-    selectedDetails && (selectedDetails.order.postingStatus === "DRAFT" || selectedDetails.order.postingStatus === "UNPOSTED")
+    selectedDetails && !selectedOrderIsHistorical && (selectedDetails.order.postingStatus === "DRAFT" || selectedDetails.order.postingStatus === "UNPOSTED")
   );
+  
   const canPrintSelectedTicket = Boolean(
     selectedTicket && (selectedTicket.printCount === 0 ? auth.has("tickets.print") : auth.has("tickets.reprint"))
   );
+  
   const canEditSelectedTicket = Boolean(
-    selectedTicket && selectedTicket.status === "ACTIVE" && canModifySelectedTickets && auth.has("tickets.edit")
+    selectedTicket && !selectedTicketIsHistorical && selectedTicket.status === "ACTIVE" && canModifySelectedTickets && auth.has("tickets.edit")
   );
 
-  const orderColumns = useMemo<Array<ColumnDef<OrderListRow>>>(
-    () => [
-      { header: "رقم", accessorKey: "orderNo" },
-      { header: "الزبون", accessorKey: "customerName" },
-      { header: "المشروع", accessorKey: "projectName" },
-      { header: "العيار", accessorKey: "concreteGradeName" },
-      { header: "نوع الصب", accessorKey: "pumpType" },
-      { header: "المطلوب", accessorKey: "requestedQuantityM3" },
-      { header: "المحمل", accessorKey: "deliveredQuantityM3" },
-      { header: "المتبقي", accessorKey: "remainingQuantityM3" },
-      { header: "المسافة", accessorKey: "distanceKm" },
-      {
-        header: "الحالة",
-        cell: ({ row }) => <OrderStatusBadge status={row.original.postingStatus} />
-      }
-    ],
-    []
-  );
-
-  const getOrderRowClassName = (row: OrderListRow) => {
-    let className = "transition-all cursor-pointer ";
-    className += row.postingStatus === "POSTED" ? "row-order-posted " : "row-order-unposted ";
-    if (row.id === selectedOrderId) {
-      className += "row-active-selection ";
-    }
-    return className;
-  };
-
-  const getTicketRowClassName = (row: DeliveryTicket) => {
-    let className = "transition-all cursor-pointer ";
-    className += row.printStatus === "PRINTED" || row.printStatus === "REPRINTED" ? "row-ticket-printed " : "row-ticket-unprinted ";
-    if (row.id === selectedTicketId) {
-      className += "row-active-selection ";
-    }
-    return className;
-  };
-
-  const ticketColumns = useMemo<Array<ColumnDef<DeliveryTicket>>>(
-    () => [
-      { header: "رقم", accessorKey: "ticketNo" },
-      { header: "التاريخ", accessorKey: "ticketDate" },
-      { header: "الوقت", accessorKey: "departureTime" },
-      { header: "السيارة", accessorKey: "vehicleNo" },
-      { header: "اللوحة", accessorKey: "plateNo" },
-      { header: "ملكية السيارة", cell: ({ row }) => translateOwnership(row.original.vehicleOwnership) },
-      { header: "السائق", accessorKey: "driverName" },
-      { header: "الكمية", accessorKey: "deliveredQuantityM3" },
-      {
-        header: "الكمية التراكمية",
-        cell: ({ row }) => {
-          const tickets = selectedDetails?.tickets ?? [];
-          const currentIndex = tickets.findIndex((t) => t.id === row.original.id);
-          const cumulative = tickets
-            .slice(0, currentIndex + 1)
-            .filter(t => t.status === "ACTIVE")
-            .reduce((sum, t) => sum + t.deliveredQuantityM3, 0);
-          return formatNumber(cumulative);
-        }
-      },
-      { header: "المسافة", accessorKey: "ticketDistanceSnapshotKm" },
-      {
-        header: "حالة الإيصال",
-        cell: ({ row }) => <TicketStatusBadge status={row.original.status} />
-      },
-      {
-        header: "الطباعة",
-        cell: ({ row }) => <PrintStatusBadge status={row.original.printStatus} />
-      },
-      {
-        id: "actions",
-        header: "",
-        cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            {row.original.status === "ACTIVE" && canModifySelectedTickets && auth.has("tickets.edit") && (
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => {
-                  setError(null);
-                  setEditingTicket(row.original);
-                  ticketForm.reset({
-                    ticketDate: row.original.ticketDate,
-                    departureTime: row.original.departureTime,
-                    vehicleId: row.original.vehicleId,
-                    vehicleOwnership: (row.original.vehicleOwnership || "owned") as "owned" | "rented",
-                    driverId: row.original.driverId,
-                    deliveredQuantityM3: row.original.deliveredQuantityM3
-                  });
-                }}
-              >
-                <Edit size={14} />
-                تعديل
-              </Button>
-            )}
-            <Button type="button" variant="secondary" onClick={() => previewMutation.mutate(row.original.id)}>
-              معاينة
-            </Button>
-            {(row.original.printCount === 0 ? auth.has("tickets.print") : auth.has("tickets.reprint")) && (
-              <Button type="button" loading={printMutation.isPending && selectedTicketId === row.original.id} onClick={() => printMutation.mutate(row.original.id)}>
-                <Printer size={15} />
-                طباعة
-              </Button>
-            )}
-          </div>
-        )
-      }
-    ],
-    [auth, canModifySelectedTickets, previewMutation, printMutation, ticketForm, selectedTicketId]
-  );
-
-  const openCreateOrder = (): void => {
+  const openCreateOrder = useCallback((): void => {
     setError(null);
+    setBannerError(null);
     setEditingOrder(null);
     orderForm.reset({
       orderDate: selectedDate,
@@ -711,10 +688,18 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       pumpOwnership: "owned"
     });
     setOrderModalOpen(true);
-  };
+  }, [orderForm, selectedDate]);
+
+  useEffect(() => {
+    if (!auth.has("orders.create")) return undefined;
+    const handleCreateShortcut = (): void => openCreateOrder();
+    window.addEventListener(APP_SHORTCUT_EVENT, handleCreateShortcut);
+    return () => window.removeEventListener(APP_SHORTCUT_EVENT, handleCreateShortcut);
+  }, [auth, openCreateOrder]);
 
   const openCreateTicket = (): void => {
     setError(null);
+    setBannerError(null);
     ticketForm.reset({
       ticketDate: selectedDate,
       departureTime: new Date().toTimeString().slice(0, 5),
@@ -729,13 +714,14 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
   const triggerEditOrder = async (orderId: string) => {
     try {
       setError(null);
+      setBannerError(null);
       const orderDetails = await invokeApi<OrderDetails>("orders.get", auth.token ?? undefined, orderId);
       if (!orderDetails) {
         throw new Error("تعذر تحميل تفاصيل الطلبية.");
       }
       
       if (orderDetails.order.postingStatus === "POSTED") {
-        alert("لا يمكن تعديل طلبية مرحلة!");
+        setBannerError("لا يمكن تعديل طلبية مرحلة. قم بإلغاء الترحيل أولاً إذا كانت لديك صلاحية.");
         return;
       }
       
@@ -760,12 +746,14 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
     }
   };
 
-  const openCustomerStatement = async (customerId: string, customerName: string) => {
+  const openCustomerDeliveriesReport = async (customerId: string, customerName: string) => {
     setStatementCustomerId(customerId);
     setStatementCustomerName(customerName);
     setStatementOrders([]);
     setStatementLoading(true);
     setStatementModalOpen(true);
+    setError(null);
+    setBannerError(null);
     try {
       const rows = await invokeApi<OrderListRow[]>("orders.list", auth.token ?? undefined, { customerId });
       setStatementOrders(rows || []);
@@ -773,226 +761,6 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       setError((err as Error).message);
     } finally {
       setStatementLoading(false);
-    }
-  };
-
-  const printCustomerStatement = async () => {
-    const settings = bootstrap.data?.settings;
-    if (!settings) {
-      setError("إعدادات الشركة غير متوفرة لطباعة كشف الحساب.");
-      return;
-    }
-    setPrintingStatement(true);
-    try {
-      const totalRequested = statementOrders.reduce((sum, o) => sum + o.requestedQuantityM3, 0);
-      const totalDelivered = statementOrders.reduce((sum, o) => sum + o.deliveredQuantityM3, 0);
-      const totalRemaining = statementOrders.reduce((sum, o) => sum + o.remainingQuantityM3, 0);
-
-      const html = `
-<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="UTF-8">
-  <title>كشف حساب زبون</title>
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
-    @page {
-      size: A4 portrait;
-      margin: 15mm 10mm 15mm 10mm;
-    }
-    body {
-      direction: rtl;
-      font-family: 'Cairo', "Segoe UI", Tahoma, sans-serif;
-      color: #000;
-      background: #fff;
-      margin: 0;
-      padding: 0;
-      font-size: 11px;
-      line-height: 1.4;
-    }
-    .receipt-header-grid {
-      display: grid;
-      grid-template-columns: 1.25fr 1fr 1.25fr;
-      align-items: flex-start;
-      border-bottom: 2.5px solid #000;
-      padding-bottom: 4mm;
-      margin-bottom: 6mm;
-      gap: 4mm;
-    }
-    .header-col {
-      display: flex;
-      flex-direction: column;
-    }
-    .header-right {
-      text-align: right;
-    }
-    .header-middle {
-      text-align: center;
-      align-items: center;
-    }
-    .header-left {
-      text-align: left;
-      direction: ltr;
-    }
-    .company-title {
-      font-weight: 800;
-      font-size: 15px;
-      margin-bottom: 1.5mm;
-    }
-    .company-sub {
-      font-weight: 700;
-      font-size: 11px;
-      margin-bottom: 1.5mm;
-    }
-    .company-desc {
-      font-size: 10px;
-    }
-    .logo-wrapper {
-      margin-bottom: 2mm;
-    }
-    .logo-image {
-      height: 15mm;
-      max-height: 15mm;
-      object-fit: contain;
-    }
-    .title-ar {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 800;
-    }
-    .title-en {
-      margin: 1px 0 0 0;
-      font-size: 10.5px;
-      font-weight: 700;
-    }
-    .info-container {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 4mm;
-      margin-bottom: 6mm;
-      font-size: 12px;
-      font-weight: 700;
-    }
-    .data-table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 8mm;
-    }
-    .data-table th, .data-table td {
-      border: 1px solid #000;
-      padding: 3mm 2mm;
-      text-align: center;
-      font-weight: 700;
-    }
-    .data-table th {
-      background: #f5f5f5;
-    }
-    .divider {
-      border: 0;
-      border-top: 3.5px solid #000;
-      margin: 8mm 0 10mm 0;
-    }
-    .signatures-section {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 0 10mm;
-    }
-    .signature-col {
-      width: 30%;
-      text-align: center;
-      font-weight: 800;
-      font-size: 13px;
-    }
-  </style>
-</head>
-<body>
-  <div class="receipt-header-grid">
-    <div class="header-col header-right">
-      <div class="company-title">${settings.companyNameAr}</div>
-      <div class="company-sub">بيتون مجبول - مواد بناء</div>
-      <div class="company-desc">${settings.address}</div>
-      <div class="company-desc">هاتف : ${settings.phone}</div>
-      <div class="company-desc">موبايل : ${settings.mobile}</div>
-    </div>
-    
-    <div class="header-col header-middle">
-      <div class="logo-wrapper">
-        <img class="logo-image" src="${settings.logoPath}" alt="الشعار" onerror="this.style.display='none'" />
-      </div>
-      <h1 class="title-ar">كشف حساب زبون</h1>
-      <h2 class="title-en">CUSTOMER STATEMENT</h2>
-    </div>
-
-    <div class="header-col header-left">
-      <div class="company-title">${settings.companyNameEn}</div>
-      <div class="company-sub">Ready Concrete - Building Materials</div>
-      <div class="company-desc">${settings.address}</div>
-      <div class="company-desc">Phone : ${settings.phone}</div>
-      <div class="company-desc">Mobile : ${settings.mobile}</div>
-    </div>
-  </div>
-
-  <div class="info-container">
-    <div>اسم الزبون : <span style="text-decoration: underline;">${statementCustomerName}</span></div>
-    <div style="text-align: left;">التاريخ : ${new Date().toLocaleDateString('ar-SY')}</div>
-  </div>
-
-  <table class="data-table">
-    <thead>
-      <tr>
-        <th>التاريخ</th>
-        <th>رقم الطلبية</th>
-        <th>المشروع</th>
-        <th>العيار / الخلطة</th>
-        <th>نوع الصب</th>
-        <th>الكمية المطلوبة (م3)</th>
-        <th>الكمية المحملة (م3)</th>
-        <th>الكمية المتبقية (م3)</th>
-        <th>الحالة</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${statementOrders.map(o => `
-        <tr>
-          <td>${o.orderDate}</td>
-          <td>${o.orderNo}</td>
-          <td>${o.projectName}</td>
-          <td>${o.concreteGradeName || ""}</td>
-          <td>${o.pumpType || ""}</td>
-          <td>${o.requestedQuantityM3.toFixed(2)}</td>
-          <td>${o.deliveredQuantityM3.toFixed(2)}</td>
-          <td>${o.remainingQuantityM3.toFixed(2)}</td>
-          <td>${o.postingStatus === 'POSTED' ? 'مرحلة' : 'غير مرحلة'}</td>
-        </tr>
-      `).join('')}
-    </tbody>
-    <tfoot>
-      <tr style="background: #e9e9e9;">
-        <td colspan="5" style="text-align: left; font-size: 12px; font-weight: 800;">المجموع الإجمالي:</td>
-        <td>${totalRequested.toFixed(2)} م3</td>
-        <td>${totalDelivered.toFixed(2)} م3</td>
-        <td>${totalRemaining.toFixed(2)} م3</td>
-        <td></td>
-      </tr>
-    </tfoot>
-  </table>
-
-  <hr class="divider" />
-
-  <div class="signatures-section">
-    <div class="signature-col">توقيع المحاسب</div>
-    <div class="signature-col">توقيع المدير</div>
-    <div class="signature-col">توقيع المستلم</div>
-  </div>
-</body>
-</html>
-      `;
-      await invokeApi("print.html", auth.token ?? undefined, { html });
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setPrintingStatement(false);
     }
   };
 
@@ -1041,7 +809,7 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
                   setShowFilters(nextState);
                   setShowStats(nextState);
                 }}
-                className="flex items-center gap-1.5 h-9"
+                className="flex items-center gap-1.5"
                 title={showFilters || showStats ? "إخفاء لوحة الإحصاءات والبحث" : "إظهار لوحة الإحصاءات والبحث"}
               >
                 {showFilters || showStats ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -1062,230 +830,84 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
         }
       />
 
+      {bannerError && <ErrorBanner message={bannerError} onClose={() => setBannerError(null)} />}
+
       {showStats && (
-        <div className="grid grid-cols-5 gap-3 animate-fade-in">
-          <StatCard title="عدد الطلبيات" value={summary.data?.orderCount ?? 0} />
-          <StatCard title="مجموع الكميات المطلوبة" value={formatNumber(summary.data?.totalRequestedQuantityM3 ?? 0)} />
-          <StatCard title="مجموع الكميات المحملة" value={formatNumber(summary.data?.totalDeliveredQuantityM3 ?? 0)} />
-          <StatCard title="مصروف الإسمنت" value={`${formatNumber(summary.data?.totalCementConsumptionKg ?? 0)} كغ`} />
-          <StatCard title="رصيد الإسمنت الحالي" value={`${formatNumber(summary.data?.cementBalanceKg ?? 0)} كغ`} />
-        </div>
+        <OrdersStatsPanel
+          orderCount={summary.data?.orderCount ?? 0}
+          ticketCount={summary.data?.ticketCount ?? 0}
+          totalRequestedQuantityM3={summary.data?.totalRequestedQuantityM3 ?? 0}
+          totalDeliveredQuantityM3={summary.data?.totalDeliveredQuantityM3 ?? 0}
+          totalCementConsumptionKg={summary.data?.totalCementConsumptionKg ?? 0}
+          cementBalanceKg={summary.data?.cementBalanceKg ?? 0}
+        />
       )}
 
-      {showFilters && (
-        <section className="rounded-lg border border-line bg-white shadow-sm overflow-hidden animate-fade-in">
-          <div 
-            onClick={() => setShowFilters(!showFilters)}
-            className="flex items-center justify-between px-4 py-3 bg-slate-50/50 border-b border-line cursor-pointer hover:bg-slate-50 transition-colors select-none"
-          >
-            <div className="flex items-center gap-2">
-              <Filter size={16} className="text-slate-500" />
-              <h3 className="text-sm font-bold text-slate-800">أدوات البحث وتصفية الطلبيات</h3>
-            </div>
-            <button
-              type="button"
-              className="flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-800 transition"
-            >
-              <span>{showFilters ? "إخفاء الفلاتر" : "إظهار الفلاتر"}</span>
-              {showFilters ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </button>
-          </div>
+      <OrdersFiltersPanel
+        orderSearch={orderSearch}
+        setOrderSearch={setOrderSearch}
+        filterPostingStatus={filterPostingStatus}
+        setFilterPostingStatus={setFilterPostingStatus}
+        filterCustomerId={filterCustomerId}
+        setFilterCustomerId={setFilterCustomerId}
+        filterProjectId={filterProjectId}
+        setFilterProjectId={setFilterProjectId}
+        filterPumpTypeId={filterPumpTypeId}
+        setFilterPumpTypeId={setFilterPumpTypeId}
+        filterMaterialKey={filterMaterialKey}
+        setFilterMaterialKey={setFilterMaterialKey}
+        bootstrapData={bootstrap.data}
+        clearFilters={clearOrderFilters}
+        resultsCount={orders.data?.length ?? 0}
+        showFilters={showFilters}
+        setShowFilters={setShowFilters}
+      />
 
-          <div className={cn("transition-all duration-300 ease-in-out p-4 opacity-100 max-h-[500px]")}>
-            <div className="grid grid-cols-6 gap-3">
-              <Field label="بحث داخل طلبيات اليوم">
-                <Input
-                  value={orderSearch}
-                  onChange={(event) => setOrderSearch(event.target.value)}
-                  placeholder="رقم، زبون، مشروع، منطقة، عيار"
-                />
-              </Field>
-              <Field label="الحالة">
-                <Select value={filterPostingStatus} onChange={(event) => setFilterPostingStatus(event.target.value)}>
-                  <option value="">كل الحالات</option>
-                  <option value="DRAFT">غير مرحلة</option>
-                  <option value="POSTED">مرحلة</option>
-                  <option value="UNPOSTED">مفتوحة بعد إلغاء الترحيل</option>
-                  <option value="CLOSED">مغلقة</option>
-                  <option value="CANCELLED">ملغاة</option>
-                </Select>
-              </Field>
-              <Field label="الزبون">
-                <Select
-                  value={filterCustomerId}
-                  onChange={(event) => {
-                    setFilterCustomerId(event.target.value);
-                    setFilterProjectId("");
-                  }}
-                >
-                  <option value="">كل الزبائن</option>
-                  {(bootstrap.data?.customers ?? []).map((customer) => (
-                    <option key={customer.id} value={customer.id}>
-                      {customer.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="المشروع">
-                <Select value={filterProjectId} onChange={(event) => setFilterProjectId(event.target.value)}>
-                  <option value="">كل المشاريع</option>
-                  {filterProjects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="نوع الصب">
-                <Select value={filterPumpTypeId} onChange={(event) => setFilterPumpTypeId(event.target.value)}>
-                  <option value="">كل الأنواع</option>
-                  {(bootstrap.data?.pumpTypes ?? []).map((pumpType) => (
-                    <option key={pumpType.id} value={pumpType.id}>
-                      {pumpType.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="العيار/الخلطة">
-                <Select value={filterMaterialKey} onChange={(event) => setFilterMaterialKey(event.target.value)}>
-                  <option value="">الكل</option>
-                  {(bootstrap.data?.concreteGrades ?? []).map((grade) => (
-                    <option key={grade.id} value={`grade:${grade.id}`}>
-                      عيار {grade.name}
-                    </option>
-                  ))}
-                  {(bootstrap.data?.mixtures ?? []).map((mixture) => (
-                    <option key={mixture.id} value={`mixture:${mixture.id}`}>
-                      خلطة {mixture.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
-            <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-              <div className="text-xs font-semibold text-slate-500">
-                النتائج المعروضة: {orders.data?.length ?? 0}
-              </div>
-              <Button type="button" variant="secondary" onClick={clearOrderFilters}>
-                مسح الفلاتر
-              </Button>
-            </div>
-          </div>
-        </section>
-      )}
+      <OrdersActionsBar
+        hasPermission={(perm) => auth.has(perm as any)}
+        selectedDetails={selectedDetails ?? null}
+        selectedTicket={selectedTicket}
+        postableOrderCount={postableOrderCount}
+        canModifySelectedTickets={canModifySelectedTickets}
+        canEditSelected={canEditSelected}
+        canPrintSelectedTicket={canPrintSelectedTicket}
+        canEditSelectedTicket={canEditSelectedTicket}
+        canMutateSelectedOrder={!selectedOrderIsHistorical}
+        printPending={printMutation.isPending}
+        postPending={postMutation.isPending}
+        postAllPending={postAllMutation.isPending}
+        onOpenCreateOrder={openCreateOrder}
+        onOpenCreateTicket={openCreateTicket}
+        onEditOrder={() => selectedDetails && triggerEditOrder(selectedDetails.order.id)}
+        onPostOrder={() => selectedDetails && postMutation.mutate(selectedDetails.order.id)}
+        onPostAllOrders={() => {
+          setError(null);
+          setNotice(null);
+          setPostAllConfirmOpen(true);
+        }}
+        onUnpostOrder={() => selectedDetails && setUnpostOrderId(selectedDetails.order.id)}
+        onEditTicket={() => {
+          if (!selectedTicket) return;
+          setError(null);
+          setEditingTicket(selectedTicket);
+          ticketForm.reset({
+            ticketDate: selectedTicket.ticketDate,
+            departureTime: selectedTicket.departureTime,
+            vehicleId: selectedTicket.vehicleId,
+            vehicleOwnership: (selectedTicket.vehicleOwnership || "owned") as "owned" | "rented",
+            driverId: selectedTicket.driverId,
+            deliveredQuantityM3: selectedTicket.deliveredQuantityM3
+          });
+        }}
+        onPreviewTicket={() => selectedTicket && previewMutation.mutate(selectedTicket.id)}
+        onPrintTicket={() => selectedTicket && printMutation.mutate(selectedTicket.id)}
+      />
 
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white p-3 shadow-sm">
-        {auth.has("orders.create") && (
-          <Button type="button" onClick={openCreateOrder}>
-            <FilePlus2 size={16} />
-            إضافة طلبية
-          </Button>
-        )}
-        {auth.has("tickets.create") && canEditSelected && (
-          <Button type="button" onClick={openCreateTicket}>
-            <Truck size={16} />
-            إضافة إيصال
-          </Button>
-        )}
-        {auth.has("orders.edit") && canEditSelected && selectedDetails && (
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setError(null);
-              setEditingOrder(selectedDetails);
-              orderForm.reset({
-                orderDate: selectedDetails.order.orderDate,
-                customerId: selectedDetails.order.customerId,
-                projectId: selectedDetails.order.projectId,
-                concreteGradeId: selectedDetails.order.concreteGradeId || "",
-                mixtureId: selectedDetails.order.mixtureId || "",
-                requestedQuantityM3: selectedDetails.order.requestedQuantityM3,
-                distanceKm: selectedDetails.order.distanceKm,
-                pumpType: selectedDetails.order.pumpType,
-                pumpTypeId: selectedDetails.order.pumpTypeId || "",
-                delegateId: selectedDetails.order.delegateId || "",
-                castElementId: selectedDetails.order.castElementId || "",
-                pumpOwnership: (selectedDetails.order.pumpOwnership || "owned") as "owned" | "rented"
-              });
-              setOrderModalOpen(true);
-            }}
-          >
-            تعديل الطلبية
-          </Button>
-        )}
-        {auth.has("orders.post") && selectedDetails && selectedDetails.order.postingStatus !== "POSTED" && (
-          <Button type="button" loading={postMutation.isPending} onClick={() => postMutation.mutate(selectedDetails.order.id)}>
-            <Send size={16} />
-            ترحيل
-          </Button>
-        )}
-        {auth.has("orders.post") && postableOrderCount > 0 && (
-          <Button
-            type="button"
-            variant="secondary"
-            loading={postAllMutation.isPending}
-            onClick={() => {
-              setError(null);
-              setNotice(null);
-              setPostAllConfirmOpen(true);
-            }}
-          >
-            <Send size={16} />
-            ترحيل كل الطلبيات
-          </Button>
-        )}
-        {auth.has("orders.unpost") && selectedDetails?.order.postingStatus === "POSTED" && (
-          <Button type="button" variant="danger" onClick={() => setUnpostOrderId(selectedDetails.order.id)}>
-            <RotateCcw size={16} />
-            إلغاء ترحيل
-          </Button>
-        )}
-        {auth.has("tickets.edit") && canEditSelectedTicket && selectedTicket && (
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setError(null);
-              setEditingTicket(selectedTicket);
-              ticketForm.reset({
-                ticketDate: selectedTicket.ticketDate,
-                departureTime: selectedTicket.departureTime,
-                vehicleId: selectedTicket.vehicleId,
-                vehicleOwnership: (selectedTicket.vehicleOwnership || "owned") as "owned" | "rented",
-                driverId: selectedTicket.driverId,
-                deliveredQuantityM3: selectedTicket.deliveredQuantityM3
-              });
-            }}
-          >
-            <Edit size={16} />
-            تعديل الإيصال
-          </Button>
-        )}
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={!selectedTicket}
-          onClick={() => selectedTicket && previewMutation.mutate(selectedTicket.id)}
-        >
-          معاينة الإيصال
-        </Button>
-        <Button
-          type="button"
-          disabled={!canPrintSelectedTicket}
-          loading={printMutation.isPending && selectedTicketId === selectedTicket?.id}
-          onClick={() => selectedTicket && printMutation.mutate(selectedTicket.id)}
-        >
-          <Printer size={16} />
-          طباعة
-        </Button>
-      </div>
-
-      {error && <div className="rounded-md bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{translateErrorMessage(error)}</div>}
-      {notice && <div className="rounded-md bg-green-50 px-3 py-2 text-sm font-semibold text-green-700">{notice}</div>}
+      {error && <ErrorBanner message={translateErrorMessage(error)} onClose={() => setError(null)} />}
+      {notice && <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800 shadow-sm" role="status">{notice}</div>}
 
       {searchFocusMessage && (
-        <div className="flex items-center justify-between gap-3 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800">
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-semibold text-blue-900 shadow-sm">
           <span>{searchFocusMessage}</span>
           <Button
             type="button"
@@ -1300,25 +922,48 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
         </div>
       )}
 
-      <section ref={ordersSectionRef} className="rounded-lg border border-line bg-white p-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-base font-bold text-ink">طلبيات {selectedDate}</h2>
-          <div className="text-sm text-slate-500">اضغط على أي طلبية لعرض إيصالاتها</div>
+      <section ref={ordersSectionRef} className="section-panel p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-black tracking-tight text-slate-950">طلبيات {selectedDate}</h2>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+              عدد الطلبيات: {orders.data?.length ?? 0}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">حدد طلبية لعرض إيصالاتها</div>
+            {auth.has("reports.print") && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={!orders.data?.length}
+                loading={printDailyTable.isPending}
+                onClick={() => printDailyTable.mutate()}
+              >
+                <Printer size={16} />
+                طباعة جدول اليوم
+              </Button>
+            )}
+          </div>
         </div>
-        <DataTable
+        <OrdersTable
           data={orders.data ?? []}
-          columns={orderColumns}
-          onRowClick={(row) => setSelectedOrderId(row.id)}
+          selectedOrderId={selectedOrderId}
+          onRowSelect={setSelectedOrderId}
           onRowContextMenu={handleOrderContextMenu}
-          getRowId={(row) => row.id}
-          getRowClassName={getOrderRowClassName}
+          loading={orders.isFetching}
         />
       </section>
 
-      <section ref={ticketsSectionRef} className="rounded-lg border border-line bg-white p-3 shadow-sm">
+      <section ref={ticketsSectionRef} className="section-panel p-4">
         <div className="mb-2 grid grid-cols-[1fr_auto] items-center gap-3">
           <div>
-            <h2 className="text-base font-bold text-ink">إيصالات الطلبية المحددة</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-black tracking-tight text-slate-950">إيصالات الطلبية المحددة</h2>
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+                عدد الإيصالات: {selectedDetails?.tickets.length ?? 0}
+              </span>
+            </div>
             {selectedDetails ? (
               <div className="mt-1 flex flex-wrap gap-3 text-sm text-slate-600">
                 <span>الطلبية: {selectedDetails.order.orderNo}</span>
@@ -1326,29 +971,52 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
                 <span>المشروع: {selectedDetails.projectName}</span>
                 <span>المحمل: {formatNumber(selectedDetails.deliveredQuantityM3)}</span>
                 <span>المتبقي: {formatNumber(selectedDetails.remainingQuantityM3)}</span>
-                <span>الإسمنت المتوقع: {formatNumber(selectedDetails.cementConsumptionKg)} كغ</span>
+                <span>مصروف الإسمنت: {formatNumber(selectedDetails.cementConsumptionKg)} كغ</span>
+                {selectedOrderIsHistorical && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800" title="البيانات التاريخية لا يمكن تعديلها إلا بواسطة مدير النظام.">
+                    🔒 سجل تاريخي — للقراءة فقط
+                  </span>
+                )}
+                {selectedTicketIsHistorical && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800" title="البيانات التاريخية لا يمكن تعديلها إلا بواسطة مدير النظام.">
+                    🔒 الإيصال المحدد تاريخي — للقراءة فقط
+                  </span>
+                )}
               </div>
             ) : (
               <div className="mt-1 text-sm text-slate-500">لا توجد طلبية محددة</div>
             )}
           </div>
-          {selectedDetails && <OrderStatusBadge status={selectedDetails.order.postingStatus} />}
         </div>
-        <DataTable
+        <TicketsTable
           data={selectedDetails?.tickets ?? []}
-          columns={ticketColumns}
-          onRowClick={(row) => setSelectedTicketId(row.id)}
+          selectedTicketId={selectedTicketId}
+          onRowSelect={setSelectedTicketId}
           onRowContextMenu={handleTicketContextMenu}
-          getRowId={(row) => row.id}
-          getRowClassName={getTicketRowClassName}
+          canModifySelectedTickets={canModifySelectedTickets}
+          canMutateTicket={(ticket) => auth.isAdmin || !serverToday || ticket.ticketDate >= serverToday}
+          hasPermission={(perm) => auth.has(perm as any)}
+          onEditTicket={(ticket) => {
+            setError(null);
+            setEditingTicket(ticket);
+            ticketForm.reset({
+              ticketDate: ticket.ticketDate,
+              departureTime: ticket.departureTime,
+              vehicleId: ticket.vehicleId,
+              vehicleOwnership: (ticket.vehicleOwnership || "owned") as "owned" | "rented",
+              driverId: ticket.driverId,
+              deliveredQuantityM3: ticket.deliveredQuantityM3
+            });
+          }}
+          onPreviewTicket={(id) => previewMutation.mutate(id)}
+          onPrintTicket={(id) => printMutation.mutate(id)}
+          printPending={printMutation.isPending}
+          loading={details.isFetching}
         />
       </section>
 
-
-
-
       <Modal title="إضافة إيصال" open={ticketModalOpen} onClose={() => setTicketModalOpen(false)}>
-        <form className="grid grid-cols-2 gap-3" onSubmit={ticketForm.handleSubmit((values) => createTicket.mutate(values))}>
+        <form className="grid grid-cols-1 gap-4 sm:grid-cols-2" onSubmit={ticketForm.handleSubmit((values) => createTicket.mutate(values))}>
           <Field label="التاريخ">
             <Input type="date" {...ticketForm.register("ticketDate")} />
           </Field>
@@ -1382,8 +1050,8 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
           <Field label="الكمية م3">
             <Input type="number" step="0.01" {...ticketForm.register("deliveredQuantityM3")} />
           </Field>
-          {error && <div className="col-span-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
-          <div className="col-span-2 flex flex-col gap-2 mt-2">
+          {error && <div className="col-span-full rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{error}</div>}
+          <div className="col-span-full mt-2 flex flex-col gap-2 border-t border-slate-200 pt-4 sm:flex-row sm:justify-end">
             <Button type="submit" className="w-full" loading={createTicket.isPending}>حفظ الإيصال</Button>
             <Button type="button" variant="secondary" className="w-full" onClick={() => setTicketModalOpen(false)}>
               إلغاء
@@ -1463,22 +1131,42 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       </Modal>
 
       <Modal title="معاينة الإيصال" open={Boolean(preview)} onClose={() => setPreview(null)} wide>
-        <iframe title="preview" className="h-[70vh] w-full rounded-md border border-line bg-white" srcDoc={preview?.html ?? ""} />
+        <iframe
+          title="preview"
+          className="h-[70vh] w-full rounded-md border border-line bg-white"
+          srcDoc={
+            preview
+              ? applyPageSetup(
+                  preview.html,
+                  {
+                    paperSize: preview.paperSize,
+                    orientation: preview.orientation,
+                    marginMm: preview.marginMm
+                  },
+                  "screen"
+                )
+              : ""
+          }
+        />
       </Modal>
 
       <OrderFormModal
-        open={orderModalOpen}
+        open={orderModalOpen && !quickAddCustomerOpen && !noProjectWarningOpen && !quickAddProjectOpen}
         editing={editingOrder}
         bootstrap={bootstrap.data}
         orderForm={orderForm}
         error={error}
+        pending={saveOrder.isPending}
         onClose={() => setOrderModalOpen(false)}
         onSubmit={(values) => saveOrder.mutate(values)}
         onQuickAddCustomer={(name) => {
+          createCustomer.reset();
           setQuickAddCustomerName(name);
           setQuickAddCustomerOpen(true);
         }}
         onQuickAddProject={(name) => {
+          createProject.reset();
+          setQuickAddProjectName(name);
           setQuickAddProjectOpen(true);
         }}
       />
@@ -1486,298 +1174,105 @@ export function OrdersPage({ navigationTarget = null }: { navigationTarget?: Sea
       <QuickAddCustomerModal
         open={quickAddCustomerOpen}
         name={quickAddCustomerName}
-        onClose={() => setQuickAddCustomerOpen(false)}
+        pending={createCustomer.isPending}
+        error={createCustomer.error instanceof Error ? createCustomer.error.message : null}
+        onClose={() => {
+          createCustomer.reset();
+          setQuickAddCustomerOpen(false);
+        }}
         onSubmit={(values) => createCustomer.mutate(values)}
       />
 
-      {/* Customer Statement Modal */}
-      <Modal title={`كشف حساب زبون: ${statementCustomerName}`} open={statementModalOpen} onClose={() => setStatementModalOpen(false)} wide>
-        <div className="space-y-6">
-          {statementLoading ? (
-            <div className="flex flex-col items-center justify-center py-12 gap-3 text-slate-500">
-              <RefreshCw className="animate-spin text-primary" size={24} />
-              <span className="text-sm font-semibold">جاري تحميل كشف الحساب...</span>
-            </div>
-          ) : (
-            <>
-              {/* Receipt-style Header Preview */}
-              <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-6 shadow-inner font-medium text-slate-800 dir-rtl">
-                {/* 3-Column Header Grid */}
-                <div className="grid grid-cols-3 items-start border-b-2 border-slate-800 pb-4 mb-4 gap-4">
-                  {/* Right: Arabic Info */}
-                  <div className="text-right text-xs space-y-1">
-                    <div className="font-extrabold text-base text-slate-900">{bootstrap.data?.settings?.companyNameAr}</div>
-                    <div className="font-bold text-xs text-slate-600">بيتون مجبول - مواد بناء</div>
-                    <div>{bootstrap.data?.settings?.address}</div>
-                    <div>هاتف : {bootstrap.data?.settings?.phone}</div>
-                    <div>موبايل : {bootstrap.data?.settings?.mobile}</div>
-                  </div>
-                  
-                  {/* Middle: Logo & Title */}
-                  <div className="flex flex-col items-center justify-center">
-                    {bootstrap.data?.settings?.logoPath && (
-                      <div className="mb-2 h-12 flex items-center justify-center">
-                        <img className="max-h-12 object-contain" src={bootstrap.data.settings.logoPath} alt="الشعار" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-                      </div>
-                    )}
-                    <h1 className="text-lg font-extrabold text-slate-900 whitespace-nowrap">كشف حساب زبون</h1>
-                    <h2 className="text-[10px] font-bold text-slate-500 whitespace-nowrap tracking-wider">CUSTOMER STATEMENT</h2>
-                  </div>
-
-                  {/* Left: English Info */}
-                  <div className="text-left text-xs space-y-1 dir-ltr">
-                    <div className="font-extrabold text-base text-slate-900">{bootstrap.data?.settings?.companyNameEn}</div>
-                    <div className="font-bold text-xs text-slate-600">Ready Concrete - Building Materials</div>
-                    <div>{bootstrap.data?.settings?.address}</div>
-                    <div>Phone : {bootstrap.data?.settings?.phone}</div>
-                    <div>Mobile : {bootstrap.data?.settings?.mobile}</div>
-                  </div>
-                </div>
-
-                {/* Info row */}
-                <div className="flex justify-between items-center mb-6 font-bold text-sm">
-                  <div>اسم الزبون : <span className="underline decoration-slate-400 decoration-2 underline-offset-4">{statementCustomerName}</span></div>
-                  <div className="text-left">التاريخ : {new Date().toLocaleDateString('ar-SY')}</div>
-                </div>
-
-                {/* Table */}
-                <div className="overflow-x-auto rounded-lg border border-slate-300">
-                  <table className="min-w-full divide-y divide-slate-300 text-center text-xs">
-                    <thead>
-                      <tr className="bg-slate-100 font-extrabold text-slate-900 border-b border-slate-300">
-                        <th className="px-3 py-2 border-l border-slate-300">التاريخ</th>
-                        <th className="px-3 py-2 border-l border-slate-300">رقم الطلبية</th>
-                        <th className="px-3 py-2 border-l border-slate-300">المشروع</th>
-                        <th className="px-3 py-2 border-l border-slate-300">العيار / الخلطة</th>
-                        <th className="px-3 py-2 border-l border-slate-300">نوع الصب</th>
-                        <th className="px-3 py-2 border-l border-slate-300">الكمية المطلوبة (م3)</th>
-                        <th className="px-3 py-2 border-l border-slate-300">الكمية المحملة (م3)</th>
-                        <th className="px-3 py-2 border-l border-slate-300">الكمية المتبقية (م3)</th>
-                        <th className="px-3 py-2">الحالة</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-300 bg-white font-bold text-slate-800">
-                      {statementOrders.map((o) => (
-                        <tr key={o.id} className="hover:bg-slate-50 transition-colors">
-                          <td className="px-3 py-2 border-l border-slate-300 whitespace-nowrap">{o.orderDate}</td>
-                          <td className="px-3 py-2 border-l border-slate-300 font-extrabold text-slate-900">{o.orderNo}</td>
-                          <td className="px-3 py-2 border-l border-slate-300">{o.projectName}</td>
-                          <td className="px-3 py-2 border-l border-slate-300">{o.concreteGradeName}</td>
-                          <td className="px-3 py-2 border-l border-slate-300">{o.pumpType}</td>
-                          <td className="px-3 py-2 border-l border-slate-300 font-extrabold">{o.requestedQuantityM3.toFixed(2)}</td>
-                          <td className="px-3 py-2 border-l border-slate-300 font-extrabold text-emerald-600">{o.deliveredQuantityM3.toFixed(2)}</td>
-                          <td className="px-3 py-2 border-l border-slate-300 font-extrabold text-amber-600">{o.remainingQuantityM3.toFixed(2)}</td>
-                          <td className="px-3 py-2">
-                            <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-extrabold ${o.postingStatus === 'POSTED' ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
-                              {o.postingStatus === 'POSTED' ? 'مرحلة' : 'غير مرحلة'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                      {statementOrders.length === 0 && (
-                        <tr>
-                          <td colSpan={9} className="px-3 py-8 text-center text-slate-500 font-medium bg-slate-50">
-                            لا توجد طلبيات مسجلة لهذا الزبون.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                    <tfoot className="bg-slate-100/80 border-t border-slate-300 text-slate-900 font-extrabold">
-                      <tr>
-                        <td colSpan={5} className="px-3 py-2.5 border-l border-slate-300 text-right font-extrabold text-sm">المجموع الإجمالي:</td>
-                        <td className="px-3 py-2.5 border-l border-slate-300 text-sm font-extrabold">
-                          {statementOrders.reduce((sum, o) => sum + o.requestedQuantityM3, 0).toFixed(2)} م3
-                        </td>
-                        <td className="px-3 py-2.5 border-l border-slate-300 text-sm font-extrabold text-emerald-700">
-                          {statementOrders.reduce((sum, o) => sum + o.deliveredQuantityM3, 0).toFixed(2)} م3
-                        </td>
-                        <td className="px-3 py-2.5 border-l border-slate-300 text-sm font-extrabold text-amber-700">
-                          {statementOrders.reduce((sum, o) => sum + o.remainingQuantityM3, 0).toFixed(2)} م3
-                        </td>
-                        <td className="px-3 py-2.5"></td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-
-                {/* Signatures footer */}
-                <hr className="border-t-[3px] border-slate-800 my-6" />
-                <div className="flex justify-between items-center px-8 font-extrabold text-sm text-slate-950 mt-4">
-                  <div>توقيع المحاسب</div>
-                  <div>توقيع المدير</div>
-                  <div>توقيع المستلم</div>
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex justify-end gap-3 mt-4">
-                <Button type="button" variant="secondary" onClick={() => setStatementModalOpen(false)}>
-                  إغلاق
-                </Button>
-                {statementOrders.length > 0 && (
-                  <Button type="button" loading={printingStatement} onClick={printCustomerStatement}>
-                    <Printer size={16} />
-                    طباعة كشف الحساب
-                  </Button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </Modal>
+      <CustomerDeliveriesReportModal
+        open={statementModalOpen}
+        customerId={statementCustomerId}
+        customerName={statementCustomerName}
+        orders={statementOrders}
+        loading={statementLoading}
+        onClose={() => setStatementModalOpen(false)}
+        companySettings={bootstrap.data?.settings}
+        authToken={auth.token ?? undefined}
+      />
 
       <NoProjectWarningModal
         open={noProjectWarningOpen}
         onClose={() => setNoProjectWarningOpen(false)}
         onAddProject={() => {
           setNoProjectWarningOpen(false);
+          setQuickAddProjectName("");
           setQuickAddProjectOpen(true);
         }}
       />
 
       <QuickAddProjectModal
         open={quickAddProjectOpen}
-        customerId={lastCreatedCustomerId || orderForm.getValues("customerId")}
-        onClose={() => setQuickAddProjectOpen(false)}
+        customerId={orderForm.getValues("customerId")}
+        name={quickAddProjectName}
+        pending={createProject.isPending}
+        error={createProject.error instanceof Error ? createProject.error.message : null}
+        onClose={() => {
+          createProject.reset();
+          setQuickAddProjectOpen(false);
+        }}
         onSubmit={(values) => createProject.mutate(values)}
       />
 
-      {deleteDialog && (
-        <Modal title={deleteDialog.title} open onClose={() => setDeleteDialog(null)}>
-          {deleteDialog.loading ? (
-            <div className="py-8 text-center text-sm font-semibold text-slate-500">جاري فحص الارتباطات قبل الحذف…</div>
-          ) : deleteDialog.safety?.canDelete ? (
-            <div className="space-y-4">
-              {deleteDialog.printedWarning && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-800">
-                  {deleteDialog.printedWarning}
-                </div>
-              )}
-              <p className="text-sm font-semibold text-slate-700">
-                لا توجد ارتباطات تمنع الحذف. سيتم حذف السجل نهائياً ولا يمكن التراجع عن هذه العملية.
-              </p>
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="secondary" onClick={() => setDeleteDialog(null)}>
-                  إلغاء
-                </Button>
-                <Button
-                  type="button"
-                  variant="danger"
-                  loading={deleteOrderMutation.isPending || deleteTicketMutation.isPending}
-                  onClick={() => {
-                    if (deleteDialog.type === "order") {
-                      deleteOrderMutation.mutate(deleteDialog.id);
-                    } else {
-                      deleteTicketMutation.mutate(deleteDialog.id);
-                    }
-                  }}
-                >
-                  <Trash2 size={14} />
-                  حذف نهائي
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700">
-                <div className="mb-1 flex items-center gap-2">
-                  <AlertTriangle size={16} />
-                  لا يمكن حذف هذا السجل بسبب وجود ارتباطات.
-                </div>
-                <div className="text-xs font-medium text-red-700/90">
-                  عالج العناصر المرتبطة أولاً، ثم أعد المحاولة.
-                </div>
-              </div>
-              {(deleteDialog.safety?.blockers ?? []).map((blocker) => (
-                <div key={blocker.type} className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
-                  <div className="mb-1.5 text-xs font-bold text-amber-700">
-                    {blocker.label} ({blocker.count})
-                  </div>
-                  <ul className="space-y-0.5">
-                    {blocker.examples.map((example) => (
-                      <li key={example} className="truncate text-xs text-slate-600" title={example}>
-                        · {example}
-                      </li>
-                    ))}
-                    {blocker.count > blocker.examples.length && (
-                      <li className="text-xs text-slate-400">… و {blocker.count - blocker.examples.length} عناصر أخرى</li>
-                    )}
-                  </ul>
-                </div>
-              ))}
-              <div className="flex justify-end">
-                <Button type="button" variant="secondary" onClick={() => setDeleteDialog(null)}>
-                  إغلاق
-                </Button>
-              </div>
-            </div>
-          )}
-        </Modal>
-      )}
+      <DeleteSafetyDialog
+        open={Boolean(deleteDialog)}
+        dialogState={deleteDialog}
+        reason={deleteReason}
+        onReasonChange={setDeleteReason}
+        onClose={() => {
+          setDeleteReason("");
+          setDeleteDialog(null);
+        }}
+        onConfirmDelete={() => {
+          if (!deleteDialog) return;
+          if (deleteDialog.type === "order") {
+            deleteOrderMutation.mutate({ id: deleteDialog.id, reason: deleteReason });
+          } else {
+            deleteTicketMutation.mutate({ id: deleteDialog.id, reason: deleteReason });
+          }
+        }}
+        deletePending={deleteOrderMutation.isPending || deleteTicketMutation.isPending}
+      />
 
       {contextMenu && (
-        <div
-          style={{
-            position: "fixed",
-            left: `${contextMenu.x}px`,
-            top: `${contextMenu.y}px`,
-            zIndex: 9999
-          }}
-          className="min-w-[160px] rounded-lg border border-slate-200 bg-white/90 p-1.5 shadow-xl backdrop-blur-md transition-all duration-150 scale-100 origin-top-left animate-in fade-in zoom-in-95 text-right font-medium text-slate-700"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {contextMenu.type === "order" ? (
-            <div className="flex flex-col gap-0.5">
-              <button
-                type="button"
-                className="flex w-full items-center justify-end gap-2 rounded px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
-                onClick={() => {
-                  setContextMenu(null);
-                  void triggerEditOrder(contextMenu.id);
-                }}
-              >
-                <span>تعديل الطلبية</span>
-                <Edit3 size={14} className="text-slate-500" />
-              </button>
-              <button
-                type="button"
-                className="flex w-full items-center justify-end gap-2 rounded px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
-                onClick={() => {
-                  const orderRow = contextMenu.data as OrderListRow;
-                  setContextMenu(null);
-                  void openCustomerStatement(orderRow.customerId || "", orderRow.customerName);
-                }}
-              >
-                <span>كشف حساب للزبون</span>
-                <FileText size={14} className="text-slate-500" />
-              </button>
-              <div className="my-1 border-t border-slate-100" />
-              <button
-                type="button"
-                className="flex w-full items-center justify-end gap-2 rounded px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors"
-                onClick={() => {
-                  setContextMenu(null);
-                  void triggerDeleteOrder(contextMenu.data);
-                }}
-              >
-                <span>حذف الطلبية</span>
-                <Trash2 size={14} className="text-red-500" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="flex w-full items-center justify-end gap-2 rounded px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors"
-              onClick={() => {
-                setContextMenu(null);
-                void triggerDeleteTicket(contextMenu.data);
-              }}
-            >
-              <span>حذف الإيصال</span>
-              <Trash2 size={14} className="text-red-500" />
-            </button>
-          )}
-        </div>
+        contextMenu.type === "order" ? (
+          <OrderContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            orderData={contextMenu.data}
+            onClose={() => setContextMenu(null)}
+            onEdit={() => {
+              setContextMenu(null);
+              void triggerEditOrder(contextMenu.id);
+            }}
+            onShowStatement={() => {
+              const orderRow = contextMenu.data as OrderListRow;
+              setContextMenu(null);
+              void openCustomerDeliveriesReport(orderRow.customerId || "", orderRow.customerName);
+            }}
+            onDelete={() => {
+              setContextMenu(null);
+              void triggerDeleteOrder(contextMenu.data);
+            }}
+            canEdit={auth.isAdmin || !serverToday || contextMenu.data.orderDate >= serverToday}
+            canDelete={auth.isAdmin || Boolean(serverToday && contextMenu.data.orderDate === serverToday)}
+          />
+        ) : (
+          <TicketContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            ticketData={contextMenu.data}
+            onClose={() => setContextMenu(null)}
+            onDelete={() => {
+              setContextMenu(null);
+              void triggerDeleteTicket(contextMenu.data);
+            }}
+            canDelete={auth.isAdmin || Boolean(serverToday && contextMenu.data.ticketDate === serverToday)}
+          />
+        )
       )}
     </section>
   );
@@ -1832,58 +1327,6 @@ function escapeDataAttribute(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
-function OrderStatusBadge({ status }: { status: string }): JSX.Element {
-  const styles: Record<string, string> = {
-    POSTED: "bg-green-100 text-green-700",
-    DRAFT: "bg-amber-100 text-amber-700",
-    UNPOSTED: "bg-orange-100 text-orange-700",
-    CLOSED: "bg-slate-200 text-slate-700",
-    CANCELLED: "bg-red-100 text-red-700"
-  };
-  const labels: Record<string, string> = {
-    POSTED: "مرحلة",
-    DRAFT: "غير مرحلة",
-    UNPOSTED: "مفتوحة بعد إلغاء الترحيل",
-    CLOSED: "مغلقة",
-    CANCELLED: "ملغاة"
-  };
-  return (
-    <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${styles[status] ?? styles.DRAFT}`}>
-      {labels[status] ?? status}
-    </span>
-  );
-}
-
-function TicketStatusBadge({ status }: { status: string }): JSX.Element {
-  return (
-    <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${status === "ACTIVE" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-      {status === "ACTIVE" ? "فعال" : "ملغى"}
-    </span>
-  );
-}
-
-function PrintStatusBadge({ status }: { status: string }): JSX.Element {
-  const styles: Record<string, string> = {
-    NOT_PRINTED: "bg-slate-100 text-slate-700",
-    PRINTED: "bg-blue-100 text-blue-700",
-    REPRINTED: "bg-purple-100 text-purple-700"
-  };
-  const labels: Record<string, string> = {
-    NOT_PRINTED: "غير مطبوع",
-    PRINTED: "مطبوع",
-    REPRINTED: "معاد طباعته"
-  };
-  return <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${styles[status] ?? styles.NOT_PRINTED}`}>{labels[status] ?? status}</span>;
-}
-
-function translateOwnership(value: string): string {
-  return value === "rented" ? "مستأجرة" : "مملوكة";
-}
-
-function ownershipFromVehicleMetadata(metadata: Record<string, unknown> | undefined): "owned" | "rented" {
-  return metadata?.ownership === "rented" ? "rented" : "owned";
-}
-
 function UnpostModal({
   open,
   onClose,
@@ -1913,15 +1356,18 @@ function UnpostModal({
   );
 }
 
-
 function QuickAddCustomerModal({
   open,
   name,
+  pending,
+  error,
   onClose,
   onSubmit
 }: {
   open: boolean;
   name: string;
+  pending: boolean;
+  error: string | null;
   onClose(): void;
   onSubmit(values: any): void;
 }): JSX.Element {
@@ -1944,7 +1390,7 @@ function QuickAddCustomerModal({
     <Modal title="إضافة زبون جديد" open={open} onClose={onClose}>
       <form className="space-y-4" onSubmit={form.handleSubmit(onSubmit)}>
         <Field label="اسم الزبون">
-          <Input {...form.register("name")} required />
+          <Input {...form.register("name")} required autoFocus />
         </Field>
         <Field label="الهاتف">
           <Input {...form.register("phone")} />
@@ -1952,55 +1398,19 @@ function QuickAddCustomerModal({
         <Field label="العنوان">
           <Input {...form.register("address")} />
         </Field>
-        <div className="flex justify-end gap-2">
+        <Field label="الرقم الضريبي">
+          <Input {...form.register("taxNumber")} />
+        </Field>
+        {error && <ErrorBanner message={error} />}
+        <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
           <Button type="button" variant="secondary" onClick={onClose}>
             إلغاء
           </Button>
-          <Button type="submit" loading={form.formState.isSubmitting}>حفظ</Button>
+          <Button type="submit" loading={pending}>حفظ الزبون</Button>
         </div>
       </form>
     </Modal>
   );
-}
-
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
-}
-
-function translateErrorMessage(message: string): string {
-  if (!message) return "حدث خطأ غير معروف أثناء معالجة الطلب";
-  
-  const lower = message.toLowerCase();
-  
-  if (lower.includes("has no column named pump_ownership")) {
-    return "قاعدة البيانات قديمة وتحتاج إلى تحديث. العمود (pump_ownership) غير موجود في جدول الطلبيات. يرجى إغلاق البرنامج وإعادة تشغيله ليقوم بتحديث الجدول تلقائياً!";
-  }
-  if (lower.includes("has no column named vehicle_ownership")) {
-    return "قاعدة البيانات تحتاج إلى تحديث. العمود (vehicle_ownership) غير موجود في جدول الإيصالات. يرجى إغلاق البرنامج وإعادة تشغيله ليتم تطبيق التحديث تلقائياً.";
-  }
-  if (lower.includes("has no column named")) {
-    return `فشل بسبب نقص في أعمدة قاعدة البيانات: ${message}. يرجى إعادة تشغيل التطبيق لتحديث الجداول.`;
-  }
-  if (lower.includes("not null constraint failed: orders.concrete_grade_id")) {
-    return "يجب اختيار إما العيار أو الخلطة لتسجيل الطلبية (أحدهما مطلوب). يرجى إغلاق البرنامج وإعادة تشغيله الآن لتطبيق التحديث الجديد لقاعدة البيانات!";
-  }
-  if (lower.includes("not null constraint failed")) {
-    return "فشلت العملية لوجود حقل مطلوب فارغ في قاعدة البيانات.";
-  }
-  if (lower.includes("unique constraint failed")) {
-    return "هذا الرقم أو الاسم مستخدم بالفعل ومسجل سابقاً. يرجى إدخال قيمة فريدة.";
-  }
-  if (lower.includes("foreign key constraint failed")) {
-    return "فشلت العملية بسبب ارتباط هذا السجل ببيانات أخرى في النظام.";
-  }
-  if (lower.includes("no such table")) {
-    return `الجدول المطلوب غير موجود في قاعدة البيانات: ${message}.`;
-  }
-  if (lower.includes("locked") || lower.includes("busy")) {
-    return "قاعدة البيانات مشغولة حالياً، يرجى المحاولة مرة أخرى خلال ثوانٍ.";
-  }
-  
-  return message;
 }
 
 function OrderFormModal({
@@ -2009,6 +1419,7 @@ function OrderFormModal({
   bootstrap,
   orderForm,
   error,
+  pending,
   onClose,
   onSubmit,
   onQuickAddCustomer,
@@ -2019,11 +1430,13 @@ function OrderFormModal({
   bootstrap: any;
   orderForm: any;
   error: string | null;
+  pending: boolean;
   onClose(): void;
   onSubmit(values: any): void;
   onQuickAddCustomer(name: string): void;
   onQuickAddProject(name: string): void;
 }): JSX.Element {
+  const auth = useAuth();
   const selectedCustomerId = orderForm.watch("customerId");
 
   const filteredProjects = useMemo(() => {
@@ -2031,6 +1444,9 @@ function OrderFormModal({
     if (!selectedCustomerId) return [];
     return bootstrap.projects.filter((p: any) => p.customerId === selectedCustomerId);
   }, [bootstrap?.projects, selectedCustomerId]);
+  const selectedCustomerName = bootstrap?.customers?.find((customer: any) => customer.id === selectedCustomerId)?.name ?? editing?.customerName ?? "";
+  const selectedProjectId = orderForm.watch("projectId");
+  const selectedProjectName = bootstrap?.projects?.find((project: any) => project.id === selectedProjectId)?.name ?? editing?.projectName ?? "";
 
   const selectedPumpTypeId = orderForm.watch("pumpTypeId");
   useEffect(() => {
@@ -2057,11 +1473,11 @@ function OrderFormModal({
   return (
     <Modal title={editing ? "تعديل طلبية" : "طلبية جديدة"} open={open} onClose={onClose} wide>
       <form 
-        className="grid grid-cols-3 gap-x-4 gap-y-3 pb-16" 
+        className="grid grid-cols-1 gap-x-4 gap-y-4 pb-16 md:grid-cols-2 xl:grid-cols-3"
         onSubmit={orderForm.handleSubmit(onSubmit, onInvalid)}
       >
         {Object.keys(errors).length > 0 && (
-          <div className="col-span-3 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm font-semibold text-red-700 flex items-center gap-2 animate-pulse">
+          <div className="col-span-full flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700" role="alert">
             <svg className="w-5 h-5 text-red-500 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
               <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
             </svg>
@@ -2083,13 +1499,13 @@ function OrderFormModal({
         <Field label="الزبون">
           <CustomerCombobox
             value={selectedCustomerId}
-            displayValue={editing?.customerName || ""}
+            displayValue={selectedCustomerName}
             onChange={(id) => {
               orderForm.setValue("customerId", id, { shouldValidate: true });
               orderForm.setValue("projectId", "", { shouldValidate: true });
               orderForm.clearErrors("customerId");
             }}
-            allowCreate
+            allowCreate={auth.has("orders.create")}
             onCreateNew={onQuickAddCustomer}
             className={errors.customerId ? "border-red-500 ring-2 ring-red-100" : ""}
           />
@@ -2101,14 +1517,14 @@ function OrderFormModal({
 
         <Field label="المشروع">
           <ProjectCombobox
-            value={orderForm.watch("projectId")}
-            displayValue={editing?.projectName || ""}
+            value={selectedProjectId}
+            displayValue={selectedProjectName}
             customerId={selectedCustomerId}
             onChange={(id) => {
               orderForm.setValue("projectId", id, { shouldValidate: true });
               orderForm.clearErrors("projectId");
             }}
-            allowCreate
+            allowCreate={auth.has("orders.create")}
             onCreateNew={(name) => {
               if (selectedCustomerId) {
                 onQuickAddProject(name);
@@ -2205,9 +1621,8 @@ function OrderFormModal({
         </Field>
 
         <Field label="ملكية المضخة">
-          <select
+          <Select
             className={cn(
-              "h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none transition-all focus:border-accent focus:ring-2 focus:ring-blue-100",
               errors.pumpOwnership ? "border-red-500 ring-2 ring-red-100" : "border-line"
             )}
             value={orderForm.watch("pumpOwnership")}
@@ -2219,7 +1634,7 @@ function OrderFormModal({
             <option value="">اختر الملكية</option>
             <option value="owned">مملوكة</option>
             <option value="rented">مؤجرة</option>
-          </select>
+          </Select>
           {errors.pumpOwnership && (
             <span className="mt-1 block text-xs font-bold text-red-600">{errors.pumpOwnership.message}</span>
           )}
@@ -2257,13 +1672,13 @@ function OrderFormModal({
           )}
         </Field>
 
-        {error && <div className="col-span-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{translateErrorMessage(error)}</div>}
+        {error && <div className="col-span-full rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{translateErrorMessage(error)}</div>}
 
-        <div className="col-span-3 sticky bottom-0 bg-white border-t border-line -mx-6 -mb-6 mt-4 p-4 flex justify-end gap-2 z-10 flex-shrink-0">
+        <div className="sticky bottom-0 z-10 -mx-6 -mb-6 mt-4 flex shrink-0 justify-end gap-2 border-t border-slate-200 bg-white/95 p-4 backdrop-blur-sm col-span-full">
           <Button type="button" variant="secondary" onClick={onClose}>
             إلغاء
           </Button>
-          <Button type="submit" loading={orderForm.formState.isSubmitting}>حفظ</Button>
+          <Button type="submit" loading={pending || orderForm.formState.isSubmitting}>حفظ الطلبية</Button>
         </div>
       </form>
     </Modal>
@@ -2280,14 +1695,17 @@ function NoProjectWarningModal({
   onAddProject(): void;
 }): JSX.Element {
   return (
-    <Modal title="تنبيه" open={open} onClose={onClose}>
-      <div className="space-y-4 text-center">
-        <div className="py-4 text-lg font-medium text-slate-900">الزبون بلا مشروع، يرجى إضافة مشروع لهذا الزبون.</div>
-        <div className="flex justify-center gap-3">
+    <Modal title="إضافة مشروع للزبون" open={open} onClose={onClose}>
+      <div className="space-y-5 text-center">
+        <div className="rounded-2xl border border-blue-100 bg-blue-50 p-5">
+          <div className="text-base font-black text-blue-950">تم حفظ الزبون بنجاح</div>
+          <p className="mt-1 text-sm font-semibold leading-6 text-blue-800">تحتاج الطلبية إلى مشروع مرتبط بهذا الزبون. يمكنك إضافته الآن دون فقدان بيانات الطلبية.</p>
+        </div>
+        <div className="flex justify-center gap-3 border-t border-slate-200 pt-4">
           <Button variant="secondary" onClick={onClose}>
-            إغلاق
+            العودة للطلبية
           </Button>
-          <Button onClick={onAddProject}>إضافة مشروع</Button>
+          <Button onClick={onAddProject}>إضافة المشروع الآن</Button>
         </div>
       </div>
     </Modal>
@@ -2297,18 +1715,24 @@ function NoProjectWarningModal({
 function QuickAddProjectModal({
   open,
   customerId,
+  name,
+  pending,
+  error,
   onClose,
   onSubmit
 }: {
   open: boolean;
   customerId: string;
+  name: string;
+  pending: boolean;
+  error: string | null;
   onClose(): void;
   onSubmit(values: any): void;
 }): JSX.Element {
   const { register, handleSubmit, reset, formState } = useForm({
     defaultValues: {
       customerId,
-      name: "مشروع جديد",
+      name,
       area: "",
       address: ""
     }
@@ -2316,16 +1740,16 @@ function QuickAddProjectModal({
 
   useEffect(() => {
     if (open) {
-      reset({ customerId, name: "مشروع جديد", area: "", address: "" });
+      reset({ customerId, name, area: "", address: "" });
     }
-  }, [open, customerId, reset]);
+  }, [open, customerId, name, reset]);
 
   return (
     <Modal title="إضافة مشروع سريع" open={open} onClose={onClose}>
       <form className="space-y-3" onSubmit={handleSubmit(onSubmit)}>
         <input type="hidden" {...register("customerId")} />
         <Field label="اسم المشروع">
-          <Input {...register("name")} autoFocus />
+          <Input {...register("name")} required autoFocus placeholder="مثال: مشروع الأبراج" />
         </Field>
         <Field label="المنطقة">
           <Input {...register("area")} />
@@ -2333,11 +1757,12 @@ function QuickAddProjectModal({
         <Field label="العنوان">
           <Input {...register("address")} />
         </Field>
-        <div className="flex justify-end gap-2 pt-2">
+        {error && <ErrorBanner message={error} />}
+        <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
           <Button type="button" variant="secondary" onClick={onClose}>
             إلغاء
           </Button>
-          <Button type="submit" loading={formState.isSubmitting}>حفظ المشروع</Button>
+          <Button type="submit" loading={pending || formState.isSubmitting}>حفظ المشروع</Button>
         </div>
       </form>
     </Modal>

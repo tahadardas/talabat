@@ -6,7 +6,7 @@ import { useAuth } from "../lib/auth";
 import type { Customer, Project } from "../lib/types";
 
 const schema = z.object({
-  customerId: z.string().uuid(),
+  customerId: z.string().trim().min(1, "الزبون مطلوب"),
   name: z.string().min(1),
   area: z.string().optional().default(""),
   address: z.string().optional().default("")
@@ -50,7 +50,7 @@ export function ProjectsPage(): JSX.Element {
       canCreate={auth.has("orders.create")}
       canEdit={auth.has("orders.edit")}
       canDisable={auth.has("orders.delete")}
-      canDelete={auth.has("orders.delete")}
+      canDelete={auth.isAdmin}
     />
   );
 }

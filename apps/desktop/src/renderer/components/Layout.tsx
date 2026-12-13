@@ -1,5 +1,7 @@
 import {
   BarChart3,
+  Boxes,
+  Calculator,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -7,8 +9,10 @@ import {
   ClipboardList,
   FileText,
   Gauge,
+  History,
   Loader2,
   Landmark,
+  Keyboard,
   LogOut,
   Menu,
   Printer,
@@ -21,37 +25,19 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
+import defaultBrandLogoUrl from "../assets/ready-mix-logo.png?inline";
 import type { PermissionCode } from "@ready-mix/domain";
 import { cn } from "../lib/cn";
 import { useAuth } from "../lib/auth";
-import { invokeApi } from "../lib/api";
-import type { GlobalSearchResult } from "../lib/types";
+import { canAccessPage, type PageKey } from "../lib/pageAccess";
+import { invokeApi, apiClient } from "../lib/api";
+import { getSharedLanClient, type ConnectionStatus, type ConnectionState } from "../services/lanClient";
+import type { GlobalSearchResult, RuntimeState } from "../lib/types";
+import type { FleetAlert } from "../pages/fleet/types";
+import { Modal } from "./ui";
+import { APP_SHORTCUT_EVENT, isEditableShortcutTarget, resolveAppShortcut } from "../lib/keyboardShortcuts";
 
-export type PageKey =
-  | "dashboard"
-  | "orders"
-  | "customers"
-  | "projects"
-  | "vehicles"
-  | "drivers"
-  | "grades"
-  | "mixtures"
-  | "cement"
-  | "accountant"
-  | "vehicle-report"
-  | "pump-report"
-  | "rental-report"
-  | "economic-feasibility"
-  | "cement-report"
-  | "maintenance"
-  | "leased-out"
-  | "templates"
-  | "pump-types"
-  | "delegates"
-  | "cast-elements"
-  | "users"
-  | "settings"
-  | "legacy-import";
+export type { PageKey } from "../lib/pageAccess";
 
 export interface SearchNavigationTarget {
   page: PageKey;
@@ -70,6 +56,7 @@ interface NavItem {
   label: string;
   icon: typeof Gauge;
   permission?: PermissionCode;
+  anyPermissions?: PermissionCode[];
 }
 
 interface NavGroup {
@@ -84,37 +71,41 @@ interface NavGroup {
 type NavEntry = NavItem | NavGroup;
 
 const navEntries: NavEntry[] = [
-  { type: "item", key: "dashboard", label: "الرئيسية", icon: Gauge, permission: "orders.view" },
-  { type: "item", key: "orders", label: "الطلبيات والإيصالات", icon: ClipboardList, permission: "orders.view" },
-  { type: "item", key: "cement", label: "الإسمنت", icon: Landmark, permission: "cement.view" },
-  { type: "item", key: "maintenance", label: "الصيانة والزيت", icon: Wrench, permission: "maintenance.view" },
-  { type: "item", key: "leased-out", label: "تأجير الآليات للغير", icon: Truck, permission: "vehicles.view" },
+  { type: "item", key: "dashboard", label: "الرئيسية", icon: Gauge, permission: "ui.dashboard" },
+  { type: "item", key: "orders", label: "التشغيل اليومي", icon: ClipboardList, permission: "ui.orders" },
+  { type: "item", key: "cement", label: "حركة الإسمنت", icon: Landmark, permission: "ui.cement" },
+  { type: "item", key: "maintenance", label: "الصيانة والزيت", icon: Wrench, permission: "ui.maintenance" },
+  { type: "item", key: "fleet-assets", label: "أصول وأسطول الشركة", icon: Boxes, permission: "ui.fleet_assets" },
+  { type: "item", key: "leased-out", label: "تأجير الآليات للغير", icon: Truck, permission: "ui.leased_out" },
   {
     type: "group",
     groupKey: "definitions",
     label: "البيانات الأساسية",
     icon: Users,
     items: [
-      { type: "item", key: "customers", label: "الزبائن", icon: Users, permission: "orders.view" },
-      { type: "item", key: "projects", label: "المشاريع", icon: Landmark, permission: "orders.view" },
-      { type: "item", key: "vehicles", label: "السيارات", icon: Truck, permission: "vehicles.view" },
-      { type: "item", key: "drivers", label: "السائقون", icon: Users, permission: "vehicles.view" },
-      { type: "item", key: "grades", label: "العيارات", icon: BarChart3, permission: "orders.view" },
-      { type: "item", key: "mixtures", label: "الخلطات", icon: ClipboardList, permission: "orders.view" }
+      { type: "item", key: "customers", label: "الزبائن", icon: Users, permission: "ui.customers" },
+      { type: "item", key: "projects", label: "المشاريع", icon: Landmark, permission: "ui.projects" },
+      { type: "item", key: "vehicles", label: "السيارات", icon: Truck, permission: "ui.vehicles" },
+      { type: "item", key: "drivers", label: "السائقون", icon: Users, permission: "ui.drivers" },
+      { type: "item", key: "grades", label: "العيارات", icon: BarChart3, permission: "ui.grades" },
+      { type: "item", key: "mixtures", label: "الخلطات", icon: ClipboardList, permission: "ui.mixtures" }
     ]
   },
   {
     type: "group",
     groupKey: "reports",
-    label: "التقارير والإحصائيات",
+    label: "تقارير الإنتاج",
     icon: BarChart3,
     items: [
-      { type: "item", key: "accountant", label: "تقرير المحاسب", icon: FileText, permission: "reports.view" },
-      { type: "item", key: "vehicle-report", label: "تقرير السيارات", icon: Truck, permission: "vehicles.reports" },
-      { type: "item", key: "pump-report", label: "تقرير المضخات", icon: BarChart3, permission: "reports.view" },
-      { type: "item", key: "rental-report", label: "تقرير المستأجرات", icon: FileText, permission: "reports.view" },
-      { type: "item", key: "economic-feasibility", label: "صرفيات / الجدوى", icon: BarChart3, permission: "reports.view" },
-      { type: "item", key: "cement-report", label: "تقرير الإسمنت", icon: Landmark, permission: "cement.view_balance" }
+      { type: "item", key: "accountant", label: "تقرير الإنتاج المرحّل", icon: FileText, permission: "ui.accountant_report" },
+      { type: "item", key: "delegate-report", label: "تقرير المندوبين", icon: Users, permission: "ui.delegate_report" },
+      { type: "item", key: "vehicle-report", label: "تقرير السيارات", icon: Truck, permission: "ui.vehicle_report" },
+      { type: "item", key: "pump-report", label: "تقرير المضخات", icon: BarChart3, permission: "ui.pump_report" },
+      { type: "item", key: "rental-report", label: "تقرير المستأجرات", icon: FileText, permission: "ui.rental_report" },
+      { type: "item", key: "cement-report", label: "تقرير الإسمنت", icon: Landmark, permission: "ui.cement_report" },
+      { type: "item", key: "orders-report", label: "تقرير الطلبيات", icon: ClipboardList, permission: "ui.orders_report" },
+      { type: "item", key: "tickets-report", label: "تقرير الإيصالات", icon: FileText, permission: "ui.tickets_report" },
+      { type: "item", key: "economic-feasibility", label: "الجدوى الاقتصادية الشهرية", icon: Calculator, permission: "ui.economic_feasibility" }
     ]
   },
   {
@@ -123,16 +114,21 @@ const navEntries: NavEntry[] = [
     label: "الإعدادات والنظام",
     icon: Settings,
     items: [
-      { type: "item", key: "templates", label: "قوالب الطباعة", icon: Printer, permission: "templates.view" },
-      { type: "item", key: "pump-types", label: "أنواع الصب", icon: Landmark, permission: "settings.edit" },
-      { type: "item", key: "delegates", label: "المعتمدون/المندوبون", icon: Users, permission: "settings.edit" },
-      { type: "item", key: "cast-elements", label: "العناصر المصبوبة", icon: Landmark, permission: "settings.edit" },
-      { type: "item", key: "users", label: "المستخدمون والصلاحيات", icon: Shield, permission: "users.view" },
-      { type: "item", key: "legacy-import", label: "استيراد البيانات", icon: ClipboardList, permission: "settings.edit" },
-      { type: "item", key: "settings", label: "إعدادات النظام", icon: Settings, permission: "settings.edit" }
+      { type: "item", key: "templates", label: "قوالب الطباعة", icon: Printer, permission: "ui.print_templates" },
+      { type: "item", key: "pump-types", label: "أنواع الصب", icon: Landmark, permission: "ui.pump_types" },
+      { type: "item", key: "delegates", label: "المعتمدون/المندوبون", icon: Users, permission: "ui.delegates" },
+      { type: "item", key: "cast-elements", label: "العناصر المصبوبة", icon: Landmark, permission: "ui.cast_elements" },
+      { type: "item", key: "users", label: "المستخدمون والصلاحيات", icon: Shield, permission: "ui.users_roles" },
+      { type: "item", key: "legacy-import", label: "استيراد البيانات", icon: ClipboardList, permission: "ui.legacy_import" },
+      { type: "item", key: "network", label: "الشبكة والأجهزة", icon: Settings, permission: "ui.network" },
+      { type: "item", key: "deletion-log", label: "سجل المحذوفات", icon: History, permission: "ui.deletion_log" },
+      { type: "item", key: "settings", label: "إعدادات النظام", icon: Settings, permission: "ui.settings" }
     ]
   }
 ];
+
+import { ConnectionStatusBar } from "./ConnectionStatusBar";
+import { NetworkActivityIndicator } from "./NetworkActivityIndicator";
 
 export function Layout({
   page,
@@ -146,11 +142,57 @@ export function Layout({
   const auth = useAuth();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(true);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     definitions: false,
     reports: false,
     settings: false
   });
+
+  const [isConnected, setIsConnected] = useState(true);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("CONNECTED");
+  const [serverName, setServerName] = useState("");
+  const mode = apiClient.getMode();
+
+  const fleetAlerts = useQuery({
+    queryKey: ["fleet-alerts", "default"],
+    queryFn: () => invokeApi<FleetAlert[]>("fleet.alerts", auth.token ?? undefined, {}),
+    enabled: auth.has("fleet.assets.view"),
+    staleTime: 60_000
+  });
+  const fleetAlertCount = fleetAlerts.data?.length ?? 0;
+
+  useEffect(() => {
+    if (mode !== "CLIENT") {
+      setIsConnected(true);
+      setConnectionStatus("CONNECTED");
+      setServerName("");
+      return;
+    }
+
+    const client = getSharedLanClient();
+    const updateFromState = (state: ConnectionState) => {
+      setConnectionStatus(state.status);
+      setIsConnected(
+        state.status === "CONNECTED" ||
+        state.status === "MAINTENANCE" ||
+        state.status === "CONNECTING" ||
+        state.status === "RECONNECTING"
+      );
+      setServerName(state.server?.serverName || "");
+    };
+
+    updateFromState(client.getState());
+    const unsubscribe = client.subscribe(updateFromState);
+    const interval = setInterval(() => {
+      void client.refreshConnectionState();
+    }, 12000);
+
+    return () => {
+      unsubscribe();
+      clearInterval(interval);
+    };
+  }, [mode]);
 
   // Automatically expand the group containing the active page
   useEffect(() => {
@@ -164,27 +206,89 @@ export function Layout({
     });
   }, [page]);
 
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent): void => {
+      const command = resolveAppShortcut({
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        repeat: event.repeat,
+        isEditing: isEditableShortcutTarget(event.target),
+        hasOpenDialog: Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+      });
+      if (!command) return;
+
+      if (command.type === "navigate") {
+        if (!canAccessPage(auth.user?.permissions ?? [], command.page, auth.isAdmin)) return;
+        event.preventDefault();
+        onPageChange(command.page);
+        return;
+      }
+      if (command.type === "focus-search") {
+        if (!auth.has("search.global")) return;
+        event.preventDefault();
+        setIsMenuOpen(true);
+        setIsCollapsed(false);
+        window.setTimeout(() => document.querySelector<HTMLInputElement>('[data-global-search="true"]')?.focus(), 0);
+        return;
+      }
+      if (command.type === "create-record") {
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent(APP_SHORTCUT_EVENT));
+        return;
+      }
+
+      event.preventDefault();
+      setShortcutsOpen(true);
+    };
+
+    document.addEventListener("keydown", handleShortcut);
+    return () => document.removeEventListener("keydown", handleShortcut);
+  }, [auth, onPageChange]);
+
+  const modeLabels: Record<string, string> = {
+    LOCAL: "تشغيل محلي مستقل",
+    SERVER: "وضع السيرفر الرئيسي",
+    CLIENT: "وضع العميل المتصل",
+    UNSET: "غير محدد"
+  };
+
+  const modeBadgeColors: Record<string, string> = {
+    LOCAL: "bg-slate-100 text-slate-700 border-slate-200",
+    SERVER: "bg-blue-50 text-blue-700 border-blue-200",
+    CLIENT: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    UNSET: "bg-amber-50 text-amber-700 border-amber-200"
+  };
 
   return (
-    <div className="flex h-screen bg-panel text-ink">
+    <div className="flex h-screen bg-transparent text-ink">
       <aside
         className={cn(
-          "relative flex shrink-0 flex-col border-l border-line bg-white transition-all duration-300",
-          !isMenuOpen ? "w-0 overflow-hidden border-l-0" : isCollapsed ? "w-20" : "w-72"
+          "relative z-30 flex shrink-0 flex-col border-l border-slate-200/80 bg-white/95 shadow-[-12px_0_35px_-30px_rgba(15,23,42,0.5)] backdrop-blur-xl transition-[width] duration-300",
+          !isMenuOpen ? "w-0 overflow-hidden border-l-0" : isCollapsed ? "w-[76px]" : "w-[272px]"
         )}
       >
-        <div className="flex h-16 items-center justify-between border-b border-line px-4">
-          {!isCollapsed && (
-            <div className="overflow-hidden whitespace-nowrap">
-              <div className="text-lg font-black">إدارة الخرسانة</div>
-              <div className="text-[10px] text-slate-500">Windows ERP</div>
+        <div className="flex h-[72px] items-center justify-between border-b border-slate-200/80 px-3">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-amber-50 ring-1 ring-blue-100">
+              <img src={defaultBrandLogoUrl} alt="شعار Talabat Ready Mix" className="h-10 w-10 object-contain" />
             </div>
-          )}
+            {!isCollapsed && (
+              <div className="overflow-hidden whitespace-nowrap">
+                <div className="text-[15px] font-black tracking-tight text-slate-950">إدارة الخرسانة</div>
+                <div className="text-[10px] font-extrabold tracking-wide text-blue-700">TALABAT READY MIX</div>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setIsCollapsed(!isCollapsed)}
-            className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-slate-100"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             title={isCollapsed ? "توسيع" : "تصغير"}
+            aria-label={isCollapsed ? "توسيع القائمة الجانبية" : "تصغير القائمة الجانبية"}
           >
             {isCollapsed ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
           </button>
@@ -192,10 +296,11 @@ export function Layout({
 
         {!isCollapsed && auth.has("search.global") && <GlobalSearchBox onNavigate={onPageChange} />}
 
-        <nav className="flex-1 overflow-x-hidden overflow-y-auto p-2">
+        <nav className="flex flex-1 flex-col justify-start overflow-x-hidden overflow-y-auto p-2.5" aria-label="التنقل الرئيسي">
           {navEntries.map((entry) => {
             if (entry.type === "item") {
-              if (entry.permission && !auth.has(entry.permission)) return null;
+              if (!canAccessPage(auth.user?.permissions ?? [], entry.key, auth.isAdmin)) return null;
+              if (entry.anyPermissions && !entry.anyPermissions.some((permission) => auth.has(permission))) return null;
               const Icon = entry.icon;
               const isActive = page === entry.key;
               return (
@@ -203,20 +308,28 @@ export function Layout({
                   key={entry.key}
                   type="button"
                   onClick={() => onPageChange(entry.key)}
+                  aria-current={isActive ? "page" : undefined}
                   className={cn(
-                    "mb-1.5 flex w-full items-center gap-3 rounded-lg py-2.5 transition-all duration-200 active:scale-[0.98]",
-                    isCollapsed ? "justify-center px-0" : "px-4 text-right",
-                    isActive ? "bg-accent text-white shadow-md shadow-blue-500/20" : "text-slate-600 hover:bg-slate-100"
+                    "relative flex w-full items-center gap-3 rounded-xl transition-[transform,background-color,color,box-shadow] duration-150 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1",
+                    isCollapsed ? "mb-0.5 min-h-10 justify-center px-0" : "mb-1 min-h-11 px-4 text-right",
+                    isActive ? "bg-gradient-to-l from-blue-700 to-blue-600 text-white shadow-md shadow-blue-900/15" : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
                   )}
                   title={isCollapsed ? entry.label : undefined}
                 >
-                  <Icon size={isCollapsed ? 22 : 18} className={cn("shrink-0", isActive ? "text-white" : "text-slate-400")} />
+                  <Icon size={isCollapsed ? 20 : 18} className={cn("shrink-0", isActive ? "text-white" : "text-slate-400")} />
                   {!isCollapsed && <span className="text-sm font-bold whitespace-nowrap">{entry.label}</span>}
+                  {entry.key === "fleet-assets" && fleetAlertCount > 0 && (
+                    isCollapsed
+                      ? <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-500" aria-label={`${fleetAlertCount} تنبيه أسطول`} />
+                      : <span className={cn("mr-auto inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-black", isActive ? "bg-white text-blue-700" : "bg-amber-100 text-amber-800")}>{fleetAlertCount}</span>
+                  )}
                 </button>
               );
             } else {
               // Group type
-              const visibleItems = entry.items.filter((item) => !item.permission || auth.has(item.permission));
+              const visibleItems = entry.items.filter(
+                (item) => canAccessPage(auth.user?.permissions ?? [], item.key, auth.isAdmin)
+              );
               if (visibleItems.length === 0) return null;
 
               const Icon = entry.icon;
@@ -224,7 +337,7 @@ export function Layout({
               const hasActiveChild = entry.items.some((item) => item.key === page);
 
               return (
-                <div key={entry.groupKey} className="mb-1.5">
+                <div key={entry.groupKey} className={isCollapsed ? "mb-0.5" : "mb-1.5"}>
                   {/* Group Header */}
                   <button
                     type="button"
@@ -236,15 +349,17 @@ export function Layout({
                         setOpenGroups((prev) => ({ ...prev, [entry.groupKey]: !isOpen }));
                       }
                     }}
+                    aria-expanded={isOpen}
+                    aria-controls={`nav-group-${entry.groupKey}`}
                     className={cn(
-                      "flex w-full items-center justify-between rounded-lg py-2.5 transition-all duration-200 hover:bg-slate-50",
-                      isCollapsed ? "justify-center px-0" : "px-4",
+                      "flex w-full items-center justify-between rounded-xl transition-[background-color,color] duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                      isCollapsed ? "min-h-10 justify-center px-0" : "min-h-11 px-4",
                       hasActiveChild && !isOpen ? "bg-slate-100/70 text-slate-800" : "text-slate-500"
                     )}
                     title={isCollapsed ? entry.label : undefined}
                   >
                     <div className="flex items-center gap-3">
-                      <Icon size={isCollapsed ? 22 : 18} className={cn("shrink-0 text-slate-400", hasActiveChild && "text-accent")} />
+                      <Icon size={isCollapsed ? 20 : 18} className={cn("shrink-0 text-slate-400", hasActiveChild && "text-accent")} />
                       {!isCollapsed && (
                         <span className={cn("text-sm font-black whitespace-nowrap", hasActiveChild && "text-slate-800")}>
                           {entry.label}
@@ -258,7 +373,7 @@ export function Layout({
 
                   {/* Collapsible Items Container */}
                   {isOpen && !isCollapsed && (
-                    <div className="mr-4 mt-1 border-r border-slate-200 pr-2 space-y-1 animate-fade-in">
+                    <div id={`nav-group-${entry.groupKey}`} className="mr-5 mt-1 space-y-1 border-r border-blue-100 pr-2 animate-fade-in">
                       {visibleItems.map((item) => {
                         const SubIcon = item.icon;
                         const isSubActive = page === item.key;
@@ -267,8 +382,9 @@ export function Layout({
                             key={item.key}
                             type="button"
                             onClick={() => onPageChange(item.key)}
+                            aria-current={isSubActive ? "page" : undefined}
                             className={cn(
-                              "flex w-full items-center gap-3 rounded-lg py-2 px-3 transition-all duration-200 text-right active:scale-[0.98]",
+                              "flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-right transition-all duration-150 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
                               isSubActive
                                 ? "bg-accent/10 text-accent font-bold"
                                 : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
@@ -287,9 +403,9 @@ export function Layout({
           })}
         </nav>
 
-        <div className="border-t border-line p-4">
+        <div className="border-t border-slate-200/80 p-3">
           {!isCollapsed && (
-            <div className="mb-4 rounded-xl bg-slate-50/50 border border-line p-4 text-sm animate-fade-in">
+            <div className="mb-3 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 to-blue-50/60 p-3.5 text-sm animate-fade-in">
               <div className="font-black truncate text-ink">{auth.user?.displayName}</div>
               <div className="text-[10px] uppercase font-bold text-slate-400 truncate tracking-tight">{auth.user?.username}</div>
             </div>
@@ -298,7 +414,7 @@ export function Layout({
             type="button"
             onClick={auth.logout}
             className={cn(
-              "flex w-full items-center gap-2 rounded-lg border border-line bg-white py-2.5 text-sm font-bold hover:bg-red-50 hover:text-red-600 hover:border-red-100 transition-all duration-200",
+              "flex min-h-11 w-full items-center gap-2 rounded-xl border border-slate-200 bg-white text-sm font-bold transition hover:border-red-200 hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500",
               isCollapsed ? "justify-center px-0" : "justify-center px-3"
             )}
             title={isCollapsed ? "تسجيل خروج" : undefined}
@@ -308,25 +424,151 @@ export function Layout({
           </button>
         </div>
       </aside>
-      <main className="min-w-0 flex-1 overflow-auto p-6 bg-slate-50/30">
-        <div className="mb-4 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setIsMenuOpen(!isMenuOpen)}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-white text-slate-600 shadow-sm hover:bg-slate-50 hover:text-ink transition active:scale-95 shrink-0"
-            title={isMenuOpen ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية"}
-          >
-            <Menu size={18} />
-          </button>
-          {!isMenuOpen && (
-            <span className="text-xs font-black text-slate-500 animate-fade-in">إظهار القائمة الجانبية</span>
-          )}
-        </div>
-        <div className="animate-fade-in">
-          {children}
+
+      <main className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
+        <ConnectionStatusBar />
+        <NetworkActivityIndicator />
+        <header className="flex h-[72px] shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/85 px-5 shadow-sm backdrop-blur-xl">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setIsMenuOpen(!isMenuOpen)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              title={isMenuOpen ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية"}
+              aria-label={isMenuOpen ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية"}
+            >
+              <Menu size={18} />
+            </button>
+            <div>
+              <div className="text-[10px] font-extrabold tracking-wider text-slate-400">مساحة العمل</div>
+              <h1 className="text-base font-black tracking-tight text-slate-950">
+                {navEntries.flatMap(entry => entry.type === "group" ? entry.items : [entry]).find(item => item.key === page)?.label || "الرئيسية"}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              className="flex h-9 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-black text-slate-600 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              title="اختصارات لوحة المفاتيح (F1)"
+              aria-label="عرض اختصارات لوحة المفاتيح"
+            >
+              <Keyboard size={16} />
+              <span className="hidden xl:inline">الاختصارات</span>
+              <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px]">F1</kbd>
+            </button>
+
+            {/* Mode badge */}
+            <div className={`flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${modeBadgeColors[mode] ?? modeBadgeColors.UNSET}`}>
+              <span className={`h-2 w-2 rounded-full ${
+                mode === "CLIENT"
+                  ? connectionStatus === "CONNECTED"
+                    ? "bg-emerald-500 animate-pulse"
+                    : connectionStatus === "CONNECTING" || connectionStatus === "RECONNECTING"
+                    ? "bg-amber-500 animate-spin"
+                    : "bg-red-500"
+                  : "bg-blue-500"
+              }`} />
+              <span>{modeLabels[mode] || mode}</span>
+            </div>
+
+            {/* Connection Status */}
+            {mode === "CLIENT" && (
+              <span className={`text-[11px] font-bold ${
+                connectionStatus === "CONNECTED"
+                  ? "text-emerald-600"
+                  : connectionStatus === "CONNECTING" || connectionStatus === "RECONNECTING"
+                  ? "text-amber-600"
+                  : "text-red-600"
+              }`}>
+                {connectionStatus === "CONNECTED"
+                  ? "متصل بالشبكة"
+                  : connectionStatus === "CONNECTING" || connectionStatus === "RECONNECTING"
+                  ? "جاري استعادة الاتصال..."
+                  : "منقطع عن السيرفر"}
+              </span>
+            )}
+            {mode === "SERVER" && (
+              <span className="text-[11px] font-bold text-blue-600">
+                السيرفر نشط
+              </span>
+            )}
+            {mode === "LOCAL" && (
+              <span className="text-[11px] font-bold text-slate-500">
+                قاعدة بيانات محلية
+              </span>
+            )}
+
+            <div className="h-4 w-px bg-slate-200" />
+
+            {/* Current user chip */}
+            <div className="flex items-center gap-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-100 to-slate-100 text-xs font-black text-blue-800 ring-1 ring-blue-200/70">
+                {auth.user?.displayName?.charAt(0) || "م"}
+              </div>
+              <div className="hidden md:block text-right">
+                <div className="text-xs font-black text-slate-800 leading-none">{auth.user?.displayName}</div>
+                <span className="text-[10px] font-bold text-slate-400 leading-none">{auth.user?.username}</span>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div className="flex-1 overflow-auto p-4 lg:p-6">
+          <div className="mx-auto w-full max-w-[1680px] border-0 animate-fade-in">
+            {children}
+          </div>
         </div>
       </main>
+
+      <Modal title="اختصارات لوحة المفاتيح" open={shortcutsOpen} onClose={() => setShortcutsOpen(false)}>
+        <div className="space-y-5 text-sm" dir="rtl">
+          <p className="font-semibold text-slate-600">تعمل الاختصارات داخل نافذة البرنامج فقط، وتحترم صلاحيات الواجهات المحددة للمستخدم.</p>
+          <ShortcutSection
+            title="الأوامر السريعة"
+            items={[
+              ["Ctrl + K", "الانتقال إلى البحث العام"],
+              ["Ctrl + N", "إضافة سجل جديد في الصفحة الحالية (الطلبيات والبيانات الأساسية)"],
+              ["F1 أو Ctrl + /", "عرض دليل الاختصارات"],
+              ["Ctrl + ,", "فتح إعدادات النظام"],
+              ["Ctrl + Shift + U", "فتح المستخدمين والصلاحيات"]
+            ]}
+          />
+          <ShortcutSection
+            title="التنقل السريع"
+            items={[
+              ["Ctrl + 1", "الرئيسية"],
+              ["Ctrl + 2", "التشغيل اليومي"],
+              ["Ctrl + 3", "الزبائن"],
+              ["Ctrl + 4", "المشاريع"],
+              ["Ctrl + 5", "السيارات"],
+              ["Ctrl + 6", "حركة الإسمنت"],
+              ["Ctrl + 7", "الصيانة والزيت"],
+              ["Ctrl + 8", "أصول وأسطول الشركة"],
+              ["Ctrl + 9", "تقرير الإنتاج المرحّل"]
+            ]}
+          />
+        </div>
+      </Modal>
     </div>
+  );
+}
+
+function ShortcutSection({ title, items }: { title: string; items: Array<[string, string]> }): JSX.Element {
+  return (
+    <section>
+      <h3 className="mb-2 font-black text-slate-900">{title}</h3>
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        {items.map(([keys, label]) => (
+          <div key={keys} className="flex items-center justify-between gap-4 border-b border-slate-100 px-4 py-3 last:border-b-0">
+            <span className="font-semibold text-slate-600">{label}</span>
+            <kbd className="shrink-0 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono text-xs font-black text-slate-800 shadow-sm">{keys}</kbd>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -350,13 +592,14 @@ function GlobalSearchBox({ onNavigate }: { onNavigate(page: PageKey, target?: Se
   const results = search.data ?? [];
 
   return (
-    <section className="border-b border-line bg-white p-3">
+    <section className="relative border-b border-slate-200/80 bg-white p-3">
       <div className="relative">
         <Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
         <input
+          data-global-search="true"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full rounded-lg border border-line bg-slate-50 pr-9 pl-3 text-sm font-semibold outline-none transition focus:border-accent focus:bg-white focus:ring-2 focus:ring-blue-100"
+          className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pr-9 pl-3 text-sm font-semibold shadow-inner outline-none transition focus:border-accent focus:bg-white focus:ring-2 focus:ring-blue-100"
           placeholder="بحث عام"
           aria-label="بحث عام"
         />
@@ -366,14 +609,14 @@ function GlobalSearchBox({ onNavigate }: { onNavigate(page: PageKey, target?: Se
       </div>
 
       {hasSearchText && (
-        <div className="mt-2 max-h-72 overflow-auto rounded-lg border border-line bg-white shadow-sm">
+        <div className="absolute inset-x-3 top-[calc(100%-4px)] z-50 mt-1 max-h-72 overflow-auto rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10">
           {search.isError && (
             <div className="px-3 py-2 text-xs font-bold text-red-600">تعذر تنفيذ البحث.</div>
           )}
           {!search.isFetching && !search.isError && results.length === 0 && (
             <div className="px-3 py-2 text-xs font-bold text-slate-500">لا توجد نتائج.</div>
           )}
-          {results.map((result) => (
+          {results.filter((result) => canAccessPage(auth.user?.permissions ?? [], resolveSearchRoute(result.route, result.entityType), auth.isAdmin)).map((result) => (
             <button
               key={result.id}
               type="button"
@@ -422,9 +665,11 @@ function resolveSearchRoute(route: string, entityType: string): PageKey {
     "vehicle-report",
     "pump-report",
     "rental-report",
-    "economic-feasibility",
     "cement-report",
+    "orders-report",
+    "tickets-report",
     "maintenance",
+    "fleet-assets",
     "leased-out",
     "templates",
     "pump-types",
@@ -432,7 +677,9 @@ function resolveSearchRoute(route: string, entityType: string): PageKey {
     "cast-elements",
     "users",
     "settings",
-    "legacy-import"
+    "legacy-import",
+    "network",
+    "deletion-log"
   ]);
   if (knownRoutes.has(route as PageKey)) {
     return route as PageKey;

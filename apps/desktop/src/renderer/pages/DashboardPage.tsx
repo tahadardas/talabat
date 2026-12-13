@@ -3,7 +3,7 @@ import { PageTitle, StatCard } from "../components/ui";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { DashboardSummary } from "../lib/types";
-import { Truck, Layers, BarChart3, TrendingUp, Info } from "lucide-react";
+import { Truck, Layers, BarChart3, TrendingUp, Info, AlertTriangle, Printer, FileText } from "lucide-react";
 
 function formatDateAr(dateStr: string): string {
   if (!dateStr) return "";
@@ -79,12 +79,64 @@ export function DashboardPage(): JSX.Element {
   const offsetWarning = -strokeGood;
   const offsetDue = -(strokeGood + strokeWarning);
 
+  // -- Production & Operational Alerts --
+  const alerts: React.ReactNode[] = [];
+  if (data) {
+    if (data.cementBalanceKg < 20000) {
+      alerts.push(
+        <div key="cement-low" className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-sm text-amber-900 shadow-sm">
+          <AlertTriangle className="h-5 w-5 flex-shrink-0 text-amber-600" />
+          <div>
+            <span className="font-black">رصيد الإسمنت منخفض!</span> رصيد الإسمنت الحالي هو <span className="font-sans font-bold">{formatNumber(data.cementBalanceKg)}</span> كغ، وهو أقل من الحد الآمن (<span className="font-sans font-bold">20,000</span> كغ).
+          </div>
+        </div>
+      );
+    }
+    if (data.unpostedOrdersCount > 0) {
+      alerts.push(
+        <div key="unposted-orders" className="flex items-center gap-3 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 text-sm text-indigo-900 shadow-sm">
+          <FileText className="text-indigo-500 w-5 h-5 flex-shrink-0" />
+          <div>
+            <span className="font-black">طلبيات غير مرحلة!</span> يوجد <span className="font-sans font-bold">{data.unpostedOrdersCount}</span> طلبيات نشطة معلقة لم يتم ترحيلها بعد.
+          </div>
+        </div>
+      );
+    }
+    if (data.unprintedTicketsCount > 0) {
+      alerts.push(
+        <div key="unprinted-tickets" className="flex items-center gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3.5 text-sm text-sky-900 shadow-sm">
+          <Printer className="text-sky-500 w-5 h-5 flex-shrink-0" />
+          <div>
+            <span className="font-black">إيصالات غير مطبوعة!</span> هناك <span className="font-sans font-bold">{data.unprintedTicketsCount}</span> إيصالات تسليم نشطة لم تطبع بعد.
+          </div>
+        </div>
+      );
+    }
+    if (data.oilAttentionCount > 0) {
+      alerts.push(
+        <div key="oil-attention" className="flex items-center gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3.5 text-sm text-red-900 shadow-sm">
+          <Truck className="h-5 w-5 flex-shrink-0 text-red-600" />
+          <div>
+            <span className="font-black">سيارات تجاوزت موعد الزيت!</span> هناك <span className="font-sans font-bold">{data.oilAttentionCount}</span> سيارات بحاجة إلى تغيير الزيت أو اقترب موعدها.
+          </div>
+        </div>
+      );
+    }
+  }
+
   return (
     <section className="space-y-6">
       <PageTitle title="لوحة المؤشرات" />
 
+      {/* Operational Alerts section */}
+      {alerts.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {alerts}
+        </div>
+      )}
+
       {/* Top statistics cards */}
-      <div className="grid grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard title="طلبيات اليوم" value={data?.todayOrdersCount ?? 0} />
         <StatCard title="كمية اليوم م3" value={data?.todayDeliveredQuantityM3 ?? 0} />
         <StatCard title="مصروف الإسمنت اليوم كغ" value={data?.todayCementOutKg ?? 0} />
@@ -93,10 +145,10 @@ export function DashboardPage(): JSX.Element {
       </div>
 
       {/* Main Charts Section */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-5">
         
         {/* Daily Casting Quantity Trend (60% width = 3 cols) */}
-        <div className="md:col-span-3 rounded-xl border border-line bg-white p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
+        <div className="surface-card flex flex-col justify-between p-5 md:col-span-3">
           <div>
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
@@ -247,7 +299,7 @@ export function DashboardPage(): JSX.Element {
         </div>
 
         {/* Concrete Grades Distribution (40% width = 2 cols) */}
-        <div className="md:col-span-2 rounded-xl border border-line bg-white p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
+        <div className="surface-card flex flex-col justify-between p-5 md:col-span-2">
           <div>
             <div className="flex items-center gap-2 mb-4">
               <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400">
@@ -299,7 +351,7 @@ export function DashboardPage(): JSX.Element {
         </div>
 
         {/* Cement Out & Purchase Trend (60% width = 3 cols) */}
-        <div className="md:col-span-3 rounded-xl border border-line bg-white p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
+        <div className="surface-card flex flex-col justify-between p-5 md:col-span-3">
           <div>
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
@@ -426,7 +478,7 @@ export function DashboardPage(): JSX.Element {
         </div>
 
         {/* Vehicles oil change & maintenance status (40% width = 2 cols) */}
-        <div className="md:col-span-2 rounded-xl border border-line bg-white p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
+        <div className="surface-card flex flex-col justify-between p-5 md:col-span-2">
           <div>
             <div className="flex items-center gap-2 mb-4">
               <div className="rounded-lg bg-orange-50 p-1.5 text-orange-600 dark:bg-orange-900/20 dark:text-orange-400">

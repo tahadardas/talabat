@@ -30,6 +30,7 @@ export const orders = sqliteTable(
     unpostedAt: text("unposted_at"),
     unpostedBy: text("unposted_by").references(() => users.id, { onDelete: "set null" }),
     unpostReason: text("unpost_reason").notNull().default(""),
+    version: integer("version").notNull().default(1),
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
     updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: text("created_at").notNull(),
@@ -43,6 +44,7 @@ export const orders = sqliteTable(
     orderNoUnique: uniqueIndex("orders_order_no_unique").on(table.orderNo),
     dateIdx: index("orders_order_date_idx").on(table.orderDate),
     statusIdx: index("orders_posting_status_idx").on(table.postingStatus),
+    pumpOwnershipDateIdx: index("orders_pump_ownership_date_idx").on(table.pumpOwnership, table.orderDate),
     customerIdx: index("orders_customer_idx").on(table.customerId),
     legacyUnique: uniqueIndex("orders_legacy_unique").on(table.legacySource, table.legacyOrderId)
   })
@@ -62,6 +64,7 @@ export const deliveryTickets = sqliteTable(
       .notNull()
       .references(() => vehicles.id, { onDelete: "restrict" }),
     vehicleOwnership: text("vehicle_ownership").notNull().default("owned"),
+    rentalOwnerNameSnapshot: text("rental_owner_name_snapshot").notNull().default(""),
     driverId: text("driver_id")
       .notNull()
       .references(() => drivers.id, { onDelete: "restrict" }),
@@ -70,6 +73,7 @@ export const deliveryTickets = sqliteTable(
     status: text("status").$type<DeliveryTicketStatus>().notNull().default("ACTIVE"),
     printStatus: text("print_status").$type<PrintStatus>().notNull().default("NOT_PRINTED"),
     printCount: integer("print_count").notNull().default(0),
+    version: integer("version").notNull().default(1),
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
     updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: text("created_at").notNull(),
@@ -83,6 +87,7 @@ export const deliveryTickets = sqliteTable(
     ticketNoUnique: uniqueIndex("delivery_tickets_ticket_no_unique").on(table.ticketNo),
     orderIdx: index("delivery_tickets_order_idx").on(table.orderId),
     vehicleDateIdx: index("delivery_tickets_vehicle_date_idx").on(table.vehicleId, table.ticketDate),
+    dateStatusIdx: index("delivery_tickets_date_status_idx").on(table.ticketDate, table.status),
     legacyUnique: uniqueIndex("delivery_tickets_legacy_unique").on(table.legacySource, table.legacyTicketNo)
   })
 );
@@ -110,6 +115,7 @@ export const leasedOutTickets = sqliteTable(
   (table) => ({
     ticketNoUnique: uniqueIndex("leased_out_tickets_ticket_no_unique").on(table.ticketNo),
     vehicleDateIdx: index("leased_out_tickets_vehicle_date_idx").on(table.vehicleId, table.ticketDate),
+    dateIdx: index("leased_out_tickets_ticket_date_idx").on(table.ticketDate),
     customerNameIdx: index("leased_out_tickets_customer_name_idx").on(table.customerName)
   })
 );

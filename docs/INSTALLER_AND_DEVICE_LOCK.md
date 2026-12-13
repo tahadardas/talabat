@@ -33,13 +33,21 @@ The packaged app includes the Electron runtime and native dependencies, so targe
 
 The application never stores the operational database inside `Program Files` or next to the executable.
 
-The production database path is:
+The production (installed) database path is:
 
 ```text
-C:\Users\<User>\AppData\Roaming\ReadyMixTalabat\database.sqlite
+D:\ReadyMixData\database.sqlite
 ```
 
-The app uses `app.getPath("userData")` and creates `database.sqlite` only if it does not already exist. Existing databases are never overwritten by startup, repair, update, or reinstall.
+On startup the packaged app creates `D:\ReadyMixData` if it is missing. The very first time this happens, if no production database exists but an older database does (`AppData\Roaming\ReadyMixTalabat\database.sqlite` or the legacy `ready_mix.sqlite`), the app copies it once to the production path, including any `-wal`/`-shm` sidecar files. Source files are never deleted, and an existing production database is never overwritten.
+
+The migration is strictly one-time: after it has run (or after the production database is first seen), the app writes `AppData\Roaming\ReadyMixTalabat\.database-migrated`. Deleting `D:\ReadyMixData\database.sqlite` afterwards creates a fresh empty database (the first-run setup screen appears) and never resurrects the AppData copy. To force a re-migration deliberately, delete both the production database and the `.database-migrated` marker while the app is closed.
+
+If the `D:` drive is unavailable, the app falls back to `C:\Users\<User>\AppData\Roaming\ReadyMixTalabat\database.sqlite` so the operator can still work.
+
+Development builds keep using `app.getPath("userData")`.
+
+Existing databases are never overwritten by startup, repair, update, or reinstall.
 
 For older local builds that used `ready_mix.sqlite`, the app copies that file once to `database.sqlite` if `database.sqlite` does not exist. The legacy file is not deleted.
 
@@ -51,9 +59,11 @@ The initial database contains:
 
 - schema and migrations
 - company settings required to run
-- permissions, roles, and the default admin user
+- permissions and roles
 - document counters
 - the default print template
+
+It does not contain a default admin account. On first launch with an empty database the app shows a first-run setup screen where the operator creates the administrator username and password. There is no built-in `admin`/`admin123` credential in production.
 
 It does not contain:
 
@@ -69,12 +79,9 @@ It does not contain:
 
 Default login:
 
-```text
-username: admin
-password: admin123
-```
+There is no default login. On first launch with an empty database the app shows a first-run setup screen where the operator creates the administrator username and password (minimum 8 characters). The setup screen closes permanently as soon as the first user exists.
 
-The current auth model does not yet include a forced first-login password-change workflow, so the installer does not add one to avoid changing business behavior.
+If the production database file is deleted, the app creates a fresh database and shows the same first-run setup screen again. Existing databases migrated from `AppData` keep their users, so the setup screen does not appear for them.
 
 ## Reinstall And Repair Behavior
 
@@ -82,8 +89,10 @@ Running the setup again acts as repair/update for the app binaries. It must not 
 
 The following files and folders are preserved:
 
-- `database.sqlite`
+- `database.sqlite` (and `D:\ReadyMixData\database.sqlite` in production)
 - `settings.json`
+- `runtime-config.json`
+- `recovery.key.protected` (Windows-DPAPI encrypted recovery key)
 - `backups`
 - `.device.lock`
 - `app_device_lock`

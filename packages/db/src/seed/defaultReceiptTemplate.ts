@@ -1,4 +1,4 @@
-export const defaultReceiptTemplateVersionMarker = "receipt-template-alghadab-v17-casting-elements";
+export const defaultReceiptTemplateVersionMarker = "receipt-template-alghadab-v20-a5-portrait";
 
 export const defaultReceiptHtml = `
 <div class="receipt-container ${defaultReceiptTemplateVersionMarker}">
@@ -18,8 +18,6 @@ export const defaultReceiptHtml = `
       <div class="logo-wrapper">
         <img class="logo-image" src="{{company_logo}}" alt="الشعار" style="height: {{logo_height}}mm; max-height: {{logo_height}}mm;" onerror="this.style.display='none'" />
       </div>
-      <h1 class="delivery-title-ar">إيصال إستلام خرسانة جاهزة</h1>
-      <h2 class="delivery-title-en">ready mix delivery note</h2>
     </div>
 
     <!-- Left Column (English Info) -->
@@ -30,6 +28,11 @@ export const defaultReceiptHtml = `
       <div class="company-en-phone">Phone :  {{company_phone}}</div>
       <div class="company-en-mobile">Mobile : {{company_mobile}}</div>
     </div>
+  </div>
+
+  <div class="delivery-title">
+    <h1 class="delivery-title-ar">إيصال إستلام خرسانة جاهزة</h1>
+    <h2 class="delivery-title-en">ready mix delivery note</h2>
   </div>
 
   <!-- Details Section -->
@@ -43,6 +46,10 @@ export const defaultReceiptHtml = `
       <div class="detail-row">
         <span class="detail-label">اسم الزبون :</span>
         <span class="detail-value">{{customer_name}}</span>
+      </div>
+      <div class="detail-row">
+        <span class="detail-label">هاتف الزبون :</span>
+        <span class="detail-value">{{customer_phone}}</span>
       </div>
       <div class="detail-row">
         <span class="detail-label">المشروع :</span>
@@ -61,6 +68,10 @@ export const defaultReceiptHtml = `
         <span class="detail-value">({{ticket_no}})</span>
       </div>
       <div class="detail-row">
+        <span class="detail-label">رقم الطلبية :</span>
+        <span class="detail-value">({{order_no}})</span>
+      </div>
+      <div class="detail-row">
         <span class="detail-label">عنصر الصب :</span>
         <span class="detail-value">{{cast_element}}</span>
       </div>
@@ -77,24 +88,26 @@ export const defaultReceiptHtml = `
 
   <!-- Main Data Table -->
   <table class="receipt-data-table">
-    <thead>
-      <tr>
-        <th style="width: 22%;">اسم السائق</th>
-        <th style="width: 12%;">رقم السيارة</th>
-        <th style="width: 12%;">اسم الخلطة</th>
-        <th style="width: 10%;">عيار الخلطة</th>
-        <th style="width: 12%;">الكمية المطلوبة</th>
-        <th style="width: 12%;">الكمية المحملة / م3</th>
-        <th style="width: 14%;">الكمية التراكمية / م3</th>
-        <th style="width: 10%;">زمن المغادرة</th>
-      </tr>
-    </thead>
     <tbody>
+      <tr>
+        <th>اسم السائق</th>
+        <th>رقم السيارة</th>
+        <th>اسم الخلطة</th>
+        <th>عيار الخلطة</th>
+      </tr>
       <tr>
         <td>{{driver_name}}</td>
         <td>{{vehicle_no}}</td>
         <td></td>
         <td>{{concrete_grade}}</td>
+      </tr>
+      <tr>
+        <th>الكمية المطلوبة</th>
+        <th>الكمية المحملة / م3</th>
+        <th>الكمية التراكمية / م3</th>
+        <th>زمن المغادرة</th>
+      </tr>
+      <tr>
         <td>{{requested_quantity}}</td>
         <td>{{delivered_quantity}}</td>
         <td>{{cumulative_quantity}}</td>
@@ -131,10 +144,8 @@ export const defaultReceiptHtml = `
 `;
 
 export const defaultReceiptCss = `
-@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap');
-
 @page {
-  size: A4 portrait;
+  size: A5 portrait;
   margin: 0;
 }
 
@@ -150,9 +161,11 @@ body {
 }
 
 .receipt-container {
-  width: 210mm;
-  height: 148mm;
-  padding: 4mm 6mm;
+  width: 148mm;
+  height: 209mm;
+  padding: 6mm;
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   overflow: hidden;
 }
@@ -160,7 +173,7 @@ body {
 /* Three Column Header Grid */
 .receipt-header-grid {
   display: grid;
-  grid-template-columns: 1.25fr 1fr 1.25fr;
+  grid-template-columns: 1fr auto 1fr;
   align-items: flex-start;
   padding-bottom: 2mm;
   margin-bottom: 1.5mm;
@@ -229,6 +242,14 @@ body {
   align-items: center;
 }
 
+.delivery-title {
+  text-align: center;
+  border-top: 1px solid #000;
+  border-bottom: 1px solid #000;
+  padding: 2mm 0;
+  margin-bottom: 4mm;
+}
+
 .logo-image {
   height: 12mm;
   max-width: 30mm;
@@ -254,30 +275,34 @@ body {
 /* Details Section (Clean, Borderless, Exactly like PDF) */
 .details-section {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
-  gap: 1mm 5mm;
-  margin-bottom: 2.5mm;
+  grid-template-columns: 1.25fr 0.75fr;
+  gap: 1mm 4mm;
+  margin-bottom: 6mm;
   padding: 1mm 1mm;
 }
 
 .details-col {
   display: flex;
   flex-direction: column;
-  gap: 1.2mm;
+  gap: 3mm;
 }
 
 .detail-row {
   display: flex;
   justify-content: flex-start;
   align-items: center;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .detail-label {
   font-weight: bold;
   color: #000;
-  width: 25mm;
+  width: 23mm;
   flex-shrink: 0;
+}
+
+.details-left .detail-label {
+  width: 29mm;
 }
 
 .detail-value {
@@ -290,14 +315,15 @@ body {
 .receipt-data-table {
   width: 100%;
   border-collapse: collapse;
-  margin-bottom: 3mm;
+  table-layout: fixed;
+  margin-bottom: 6mm;
   font-size: 10.5px;
 }
 
 .receipt-data-table th, 
 .receipt-data-table td {
   border: 1px solid #000;
-  padding: 2.5mm 1.5mm;
+  padding: 3mm 1.5mm;
   text-align: center;
 }
 
@@ -308,8 +334,9 @@ body {
 }
 
 .receipt-data-table td {
+  height: 6mm;
   font-weight: bold;
-  font-size: 10.5px;
+  font-size: 13px;
 }
 
 /* Notice Warning Box (No box outline, bold text, separator rule below it) */
@@ -338,7 +365,8 @@ body {
 .separator-line {
   border: 0;
   border-top: 3.5px solid #000;
-  margin: 2.5mm 0 3.5mm 0;
+  width: 100%;
+  margin: 4mm 0;
 }
 
 /* Signatures Section (Tighter and clean spacing) */
@@ -347,8 +375,8 @@ body {
   justify-content: space-between;
   align-items: center;
   padding: 0 8mm;
-  margin-bottom: 1mm;
-  margin-top: 1mm;
+  margin-bottom: 16mm;
+  margin-top: 4mm;
 }
 
 .signature-col {
@@ -373,7 +401,6 @@ body {
   font-size: 7.5px;
   color: #888;
   text-align: center;
-  margin-top: 3mm;
+  margin-top: auto;
 }
 `;
-

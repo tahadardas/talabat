@@ -18,12 +18,21 @@ import { defaultReceiptCss, defaultReceiptHtml, defaultReceiptTemplateVersionMar
 
 export interface SeedDatabaseOptions {
   includeConcreteGradeDefaults?: boolean;
+  createDefaultAdmin?: boolean;
 }
 
 const rolePermissionMap: Record<string, PermissionCode[]> = {
   Admin: [...permissionCodes],
   Manager: permissionCodes.filter((permission) => permission !== "users.disable"),
   Dispatcher: [
+    "ui.dashboard",
+    "ui.orders",
+    "ui.customers",
+    "ui.projects",
+    "ui.vehicles",
+    "ui.drivers",
+    "ui.grades",
+    "ui.mixtures",
     "orders.view",
     "orders.create",
     "orders.edit",
@@ -36,6 +45,19 @@ const rolePermissionMap: Record<string, PermissionCode[]> = {
     "search.global"
   ],
   Accountant: [
+    "ui.dashboard",
+    "ui.orders",
+    "ui.cement",
+    "ui.accountant_report",
+    "ui.delegate_report",
+    "ui.vehicle_report",
+    "ui.pump_report",
+    "ui.rental_report",
+    "ui.cement_report",
+    "ui.orders_report",
+    "ui.tickets_report",
+    "ui.economic_feasibility",
+    "ui.fleet_assets",
     "orders.view",
     "cement.view",
     "cement.view_balance",
@@ -43,18 +65,66 @@ const rolePermissionMap: Record<string, PermissionCode[]> = {
     "reports.print",
     "reports.export_pdf",
     "reports.export_excel",
+    "fleet.fuel.view",
+    "fleet.reports",
+    "fleet.costs.view",
     "search.global"
   ],
-  Inventory: ["cement.view", "cement.purchase", "cement.adjust", "cement.view_balance", "reports.view", "search.global"],
+  Inventory: [
+    "ui.cement",
+    "ui.cement_report",
+    "ui.economic_feasibility",
+    "cement.view",
+    "cement.purchase",
+    "cement.adjust",
+    "cement.view_balance",
+    "reports.view",
+    "search.global"
+  ],
   Maintenance: [
+    "ui.vehicles",
+    "ui.vehicle_report",
+    "ui.maintenance",
+    "ui.fleet_assets",
     "vehicles.view",
     "vehicles.reports",
     "maintenance.view",
     "maintenance.create_oil_change",
     "maintenance.reports",
+    "fleet.assets.view",
+    "fleet.assets.manage",
+    "fleet.fuel.view",
+    "fleet.fuel.manage",
+    "fleet.reports",
+    "fleet.costs.view",
     "search.global"
   ],
-  Viewer: ["orders.view", "tickets.view", "cement.view", "reports.view", "vehicles.view", "maintenance.view", "search.global"]
+  Viewer: [
+    "ui.dashboard",
+    "ui.orders",
+    "ui.cement",
+    "ui.vehicles",
+    "ui.accountant_report",
+    "ui.delegate_report",
+    "ui.vehicle_report",
+    "ui.pump_report",
+    "ui.rental_report",
+    "ui.cement_report",
+    "ui.orders_report",
+    "ui.tickets_report",
+    "ui.economic_feasibility",
+    "ui.maintenance",
+    "ui.fleet_assets",
+    "orders.view",
+    "tickets.view",
+    "cement.view",
+    "reports.view",
+    "vehicles.view",
+    "maintenance.view",
+    "fleet.assets.view",
+    "fleet.fuel.view",
+    "search.global"
+  ]
 };
 
 export function seedDatabase(context: DatabaseContext, options: SeedDatabaseOptions = {}): void {
@@ -123,6 +193,7 @@ export function seedDatabase(context: DatabaseContext, options: SeedDatabaseOpti
 
   for (const [roleName, codes] of Object.entries(rolePermissionMap)) {
     let role = db.select().from(roles).where(eq(roles.name, roleName)).get();
+    let roleCreated = false;
     if (!role) {
       role = {
         id: createId(),
@@ -131,20 +202,13 @@ export function seedDatabase(context: DatabaseContext, options: SeedDatabaseOpti
         ...timestamps()
       };
       db.insert(roles).values(role).run();
+      roleCreated = true;
     }
 
-    const permissionRows = db.select().from(permissions).all().filter((permission) => codes.includes(permission.code as PermissionCode));
-    const existingRolePermissionKeys = new Set(
-      db
-        .select()
-        .from(rolePermissions)
-        .where(eq(rolePermissions.roleId, role.id))
-        .all()
-        .map((row) => row.permissionId)
-    );
-    for (const permission of permissionRows) {
-      if (!existingRolePermissionKeys.has(permission.id)) {
-        db.insert(rolePermissions).values({ roleId: role.id, permissionId: permission.id }).run();
+    if (roleCreated) {
+      const permissionRows = db.select().from(permissions).all().filter((permission) => codes.includes(permission.code as PermissionCode));
+      if (permissionRows.length > 0) {
+        db.insert(rolePermissions).values(permissionRows.map((permission) => ({ roleId: role.id, permissionId: permission.id }))).run();
       }
     }
   }
@@ -154,18 +218,21 @@ export function seedDatabase(context: DatabaseContext, options: SeedDatabaseOpti
     throw new Error("Admin role was not seeded.");
   }
 
-  if (!db.select().from(users).where(eq(users.username, "admin")).get()) {
-    db.insert(users)
-      .values({
-        id: createId(),
-        username: "admin",
-        passwordHash: hashSync("admin123", 12),
-        displayName: "مدير النظام",
-        roleId: adminRole.id,
-        isActive: true,
-        ...timestamps()
-      })
-      .run();
+  if (options.createDefaultAdmin !== false) {
+    if (!db.select().from(users).where(eq(users.username, "admin")).get()) {
+      db.insert(users)
+        .values({
+          id: createId(),
+          username: "admin",
+          passwordHash: hashSync("admin123", 12),
+          displayName: "مدير النظام",
+          roleId: adminRole.id,
+          isActive: true,
+          mustChangePassword: true,
+          ...timestamps()
+        })
+        .run();
+    }
   }
 
   for (const counterKey of ["ORDER", "TICKET"]) {
@@ -207,7 +274,7 @@ export function seedDatabase(context: DatabaseContext, options: SeedDatabaseOpti
         code: "DEFAULT_DELIVERY_TICKET",
         name: "قالب إيصال افتراضي",
         documentType: "DELIVERY_TICKET",
-        paperSize: "A4",
+        paperSize: "A5",
         orientation: "PORTRAIT",
         marginMm: 0,
         logoHeight: 12,
@@ -250,7 +317,7 @@ export function seedDatabase(context: DatabaseContext, options: SeedDatabaseOpti
         .run();
       db.update(printTemplates)
         .set({
-          paperSize: "A4",
+          paperSize: "A5",
           orientation: "PORTRAIT",
           marginMm: 0,
           logoHeight: 12,

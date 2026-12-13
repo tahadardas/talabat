@@ -5,13 +5,13 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ["Tahoma", "Arial", "sans-serif"]
+        sans: ["Segoe UI Variable Text", "Segoe UI", "Tahoma", "Arial", "sans-serif"]
       },
       colors: {
-        ink: "#172033",
-        line: "#d8dee8",
-        panel: "#f7f9fc",
-        accent: "#2364aa"
+        ink: "#0f172a",
+        line: "#dbe3ef",
+        panel: "#f4f7fb",
+        accent: "#0b63ce"
       }
     }
   },

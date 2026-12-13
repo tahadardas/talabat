@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useId } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Search, Plus, Check } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { normalizeQuickCreateQuery } from "../../lib/uiLogic";
 
 export interface SmartSearchResult {
   id: string;
@@ -49,18 +50,21 @@ export function SmartCombobox<T extends SmartSearchResult>({
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [lastSelectedLabel, setLastSelectedLabel] = useState(displayValue);
   const [coords, setCoords] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const listboxId = useId();
   
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const searchTimeout = useRef<any>(null);
   const lastValRef = useRef(value);
+  const requestSequence = useRef(0);
 
   const updateCoords = useCallback(() => {
     if (containerRef.current) {
       const rect = containerRef.current.getBoundingClientRect();
       setCoords({
-        top: rect.bottom + window.scrollY,
-        left: rect.left + window.scrollX,
+        top: rect.bottom,
+        left: rect.left,
         width: rect.width
       });
     }
@@ -86,7 +90,7 @@ export function SmartCombobox<T extends SmartSearchResult>({
       return;
     }
 
-    if (value !== lastValRef.current) {
+    if (value !== lastValRef.current || (displayValue && displayValue !== lastSelectedLabel)) {
       setQuery(displayValue || "");
       setLastSelectedLabel(displayValue || "");
       lastValRef.current = value;
@@ -97,23 +101,35 @@ export function SmartCombobox<T extends SmartSearchResult>({
     if (text.length < minChars) {
       setResults([]);
       setIsLoading(false);
+      setSearchError(null);
       return;
     }
 
+    const requestId = ++requestSequence.current;
     setIsLoading(true);
+    setSearchError(null);
     try {
       const data = await onSearch(text);
+      if (requestId !== requestSequence.current) return;
       setResults(data);
     } catch (error) {
-      console.error("Search failed:", error);
+      if (requestId !== requestSequence.current) return;
+      setSearchError((error as Error).message || "فشل البحث");
       setResults([]);
     } finally {
-      setIsLoading(false);
+      if (requestId === requestSequence.current) {
+        setIsLoading(false);
+      }
     }
   }, [onSearch, minChars]);
 
   const onInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const text = e.target.value;
+    if (value) {
+      lastValRef.current = undefined;
+      setLastSelectedLabel("");
+      onChange("", undefined);
+    }
     setQuery(text);
     setIsOpen(true);
     setSelectedIndex(-1);
@@ -135,11 +151,20 @@ export function SmartCombobox<T extends SmartSearchResult>({
   };
 
   const handleCreateNew = () => {
-    if (onCreateNew && query) {
-      onCreateNew(query);
-      setIsOpen(false);
-    }
+    const normalizedQuery = normalizeQuickCreateQuery(query, minChars);
+    if (!onCreateNew || !allowCreate || !normalizedQuery) return;
+    setIsOpen(false);
+    setResults([]);
+    setSelectedIndex(-1);
+    onCreateNew(normalizedQuery);
   };
+
+  const normalizedCreateQuery = normalizeQuickCreateQuery(query, minChars);
+  const canCreate = Boolean(
+    allowCreate &&
+    normalizedCreateQuery &&
+    !results.some((result) => result.label.trim().toLocaleLowerCase("ar") === normalizedCreateQuery.toLocaleLowerCase("ar"))
+  );
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (disabled) return;
@@ -147,7 +172,8 @@ export function SmartCombobox<T extends SmartSearchResult>({
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setIsOpen(true);
-      setSelectedIndex(prev => (prev < results.length - (allowCreate ? 0 : 1) ? prev + 1 : prev));
+      const itemCount = results.length + (canCreate ? 1 : 0);
+      setSelectedIndex((previous) => Math.min(previous + 1, itemCount - 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIndex(prev => (prev > -1 ? prev - 1 : prev));
@@ -158,13 +184,13 @@ export function SmartCombobox<T extends SmartSearchResult>({
         const exactMatch = results.find(r => r.label === query);
         if (exactMatch) {
           selectItem(exactMatch);
-        } else if (allowCreate && query) {
+        } else if (canCreate) {
           handleCreateNew();
         }
       } else if (selectedIndex < results.length) {
         const item = results[selectedIndex];
         if (item) selectItem(item);
-      } else if (allowCreate && selectedIndex === results.length) {
+      } else if (canCreate && selectedIndex === results.length) {
         handleCreateNew();
       }
     } else if (e.key === "Escape") {
@@ -196,9 +222,15 @@ export function SmartCombobox<T extends SmartSearchResult>({
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (searchTimeout.current) clearTimeout(searchTimeout.current);
+    };
+  }, []);
+
   return (
     <div className={cn("relative w-full", className)} ref={containerRef}>
-      <div className="relative group cursor-pointer" onClick={() => !disabled && setIsOpen(!isOpen)}>
+      <div className="group relative">
         <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-slate-400 group-focus-within:text-accent">
           {isLoading ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}
         </div>
@@ -222,13 +254,30 @@ export function SmartCombobox<T extends SmartSearchResult>({
           disabled={disabled}
           placeholder={placeholder}
           autoComplete="off"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={isOpen}
+          aria-controls={isOpen ? listboxId : undefined}
+          aria-activedescendant={selectedIndex >= 0 && selectedIndex < results.length ? `${listboxId}-option-${selectedIndex}` : undefined}
           className={cn(
-            "h-10 w-full rounded-lg border border-line bg-white pr-10 pl-10 text-sm outline-none transition-all",
-            "focus:border-accent focus:ring-2 focus:ring-blue-100",
+            "min-h-10 w-full rounded-lg border border-slate-300 bg-white pr-10 pl-10 text-sm text-slate-900 shadow-sm outline-none transition-[border-color,box-shadow]",
+            "placeholder:text-slate-400 hover:border-slate-400 focus:border-accent focus:ring-2 focus:ring-blue-100",
             disabled && "cursor-not-allowed bg-slate-50 opacity-60"
           )}
         />
-        <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-slate-300">
+        <button
+          type="button"
+          tabIndex={-1}
+          disabled={disabled}
+          aria-label={isOpen ? "إغلاق الخيارات" : "فتح الخيارات"}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            setIsOpen((current) => !current);
+            if (!isOpen && (results.length === 0 || query === "")) void handleSearch(query);
+            inputRef.current?.focus();
+          }}
+          className="absolute inset-y-0 left-0 flex w-10 items-center justify-center rounded-l-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:pointer-events-none"
+        >
            <svg 
             className={cn("w-4 h-4 transition-transform duration-200", isOpen && "rotate-180")} 
             fill="none" 
@@ -237,19 +286,21 @@ export function SmartCombobox<T extends SmartSearchResult>({
           >
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
           </svg>
-        </div>
+        </button>
       </div>
 
       {isOpen && coords && createPortal(
         <div
           onMouseDown={(e) => e.preventDefault()}
           style={{
-            position: "absolute",
+            position: "fixed",
             top: `${coords.top}px`,
             left: `${coords.left}px`,
             width: `${coords.width}px`
           }}
-          className="z-[9999] mt-1 overflow-hidden rounded-xl border border-line bg-white shadow-2xl animate-in fade-in slide-in-from-top-2 duration-200"
+          id={listboxId}
+          role="listbox"
+          className="z-[1200] mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_18px_50px_-16px_rgba(15,23,42,0.35)] animate-in fade-in slide-in-from-top-2 duration-150"
           dir="rtl"
         >
           <div className="max-h-64 overflow-auto py-1">
@@ -260,19 +311,29 @@ export function SmartCombobox<T extends SmartSearchResult>({
               </div>
             )}
 
-            {!isLoading && results.length === 0 && !allowCreate && (
+            {!isLoading && results.length === 0 && !allowCreate && !searchError && (
               <div className="px-4 py-3 text-center text-sm text-slate-500">
                 {emptyMessage}
+              </div>
+            )}
+
+            {!isLoading && searchError && (
+              <div className="px-4 py-3 text-center text-sm text-red-600">
+                {searchError}
               </div>
             )}
 
             {results.map((item, index) => (
               <button
                 key={item.id}
+                id={`${listboxId}-option-${index}`}
                 type="button"
+                role="option"
+                aria-selected={value === item.id}
                 onClick={() => selectItem(item)}
+                onMouseEnter={() => setSelectedIndex(index)}
                 className={cn(
-                  "flex w-full flex-col px-4 py-2 text-right transition-colors",
+                  "flex min-h-11 w-full flex-col justify-center px-4 py-2 text-right transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
                   selectedIndex === index ? "bg-blue-50 text-accent" : "hover:bg-slate-50 text-ink"
                 )}
               >
@@ -286,17 +347,21 @@ export function SmartCombobox<T extends SmartSearchResult>({
               </button>
             ))}
 
-            {allowCreate && query.length >= minChars && (
+            {canCreate && normalizedCreateQuery && (
               <button
                 type="button"
-                onClick={handleCreateNew}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  handleCreateNew();
+                }}
                 className={cn(
-                  "flex w-full items-center gap-2 border-t border-slate-100 px-4 py-3 text-sm font-bold text-accent transition-colors",
+                  "flex min-h-12 w-full items-center gap-2 border-t border-blue-100 bg-blue-50/50 px-4 py-3 text-sm font-extrabold text-accent transition-colors hover:bg-blue-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
                   selectedIndex === results.length ? "bg-blue-50" : "hover:bg-blue-50"
                 )}
               >
-                <Plus size={16} />
-                <span>إضافة جديد: "{query}"</span>
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-white"><Plus size={16} /></span>
+                <span>إضافة «{normalizedCreateQuery}» كسجل جديد</span>
               </button>
             )}
           </div>

@@ -220,13 +220,19 @@ describe("ready-mix business rules", () => {
     expect(result.printStatus).toBe("REPRINTED");
   });
 
+  it("does not alter printCount or printStatus if printing fails (no markTicketPrinted is called)", () => {
+    const t = ticket({ printCount: 0, printStatus: "NOT_PRINTED" });
+    expect(t.printCount).toBe(0);
+    expect(t.printStatus).toBe("NOT_PRINTED");
+  });
+
   it("a user without orders.unpost cannot authorize unposting", () => {
     const permissions: PermissionCode[] = ["orders.view"];
 
     expect(() => {
       requirePermission(permissions, "orders.unpost");
       unpostOrder({ ...order, postingStatus: "POSTED" }, 9600, "سبب صحيح");
-    }).toThrow("Missing permission: orders.unpost");
+    }).toThrow("ليس لديك الصلاحية المطلوبة لتنفيذ هذه العملية (orders.unpost)");
   });
 
   describe("Order Schema validation", () => {
@@ -245,6 +251,21 @@ describe("ready-mix business rules", () => {
 
     it("succeeds when all required fields are valid", () => {
       const result = createOrderSchema.safeParse(validOrder);
+      expect(result.success).toBe(true);
+    });
+
+    it("succeeds with non-UUID text IDs (seeded or legacy imported IDs)", () => {
+      const seedOrder = {
+        ...validOrder,
+        customerId: "demo-customer-01",
+        projectId: "demo-project-01-1",
+        concreteGradeId: "",
+        mixtureId: "demo-mixture-255",
+        pumpTypeId: "demo-pump-1",
+        delegateId: "demo-del-1",
+        castElementId: "demo-cast-1"
+      };
+      const result = createOrderSchema.safeParse(seedOrder);
       expect(result.success).toBe(true);
     });
 

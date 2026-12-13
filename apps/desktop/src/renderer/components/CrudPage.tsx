@@ -3,14 +3,22 @@ import { useEffect } from "react";
 import { useForm } from "react-hook-form";
 import type { Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertTriangle, ChevronLeft, ChevronRight, Edit, Plus, Power, RefreshCw, Search, Trash, X } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Edit, LoaderCircle, Plus, Power, RefreshCw, Search, Trash, X } from "lucide-react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { normalizeArabicSearchText } from "@ready-mix/domain";
 import { DataTable } from "./DataTable";
+import { FilterPanel } from "./FilterPanel";
 import { Button, Field, Input, Modal, PageTitle, Select } from "./ui";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { useToast } from "./ToastProvider";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { useDelayedVisibility } from "./NetworkActivityIndicator";
+import { apiClient } from "../lib/api";
+import { getSharedLanClient } from "../services/lanClient";
+import { nextPage } from "../lib/uiLogic";
+import { APP_SHORTCUT_EVENT } from "../lib/keyboardShortcuts";
 
 export type DeleteBlocker = { type: string; label: string; count: number; examples: string[] };
 export type DeleteSafetyResult = { canDelete: boolean; blockers: DeleteBlocker[] };
@@ -24,6 +32,8 @@ export interface CrudField {
   label: string;
   type?: "text" | "number" | "date" | "select";
   options?: Array<{ label: string; value: string }>;
+  suggestions?: readonly string[];
+  placeholder?: string;
   defaultValue?: CrudValue;
 }
 
@@ -60,6 +70,7 @@ export function CrudPage<TRecord extends CrudRecord>({
 }): JSX.Element {
   const { token } = useAuth();
   const client = useQueryClient();
+  const { showToast } = useToast();
   const [editing, setEditing] = useState<TRecord | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +83,9 @@ export function CrudPage<TRecord extends CrudRecord>({
   const [deleteEntity, setDeleteEntity] = useState<{ type: string; record: TRecord } | null>(null);
   const [deleteSafety, setDeleteSafety] = useState<DeleteSafetyResult | null>(null);
   const [deleteSafetyLoading, setDeleteSafetyLoading] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [disableTarget, setDisableTarget] = useState<TRecord | null>(null);
   const pageSize = 10;
 
   const handleContextMenu = useCallback((row: TRecord, event: React.MouseEvent) => {
@@ -93,6 +107,9 @@ export function CrudPage<TRecord extends CrudRecord>({
     if (channel.startsWith("vehicles")) return "vehicle";
     if (channel.startsWith("grades")) return "grade";
     if (channel.startsWith("mixtures")) return "mixture";
+    if (channel.startsWith("pump_types")) return "pump_type";
+    if (channel.startsWith("delegates")) return "delegate";
+    if (channel.startsWith("cast_elements")) return "cast_element";
     return "";
   };
 
@@ -153,6 +170,20 @@ export function CrudPage<TRecord extends CrudRecord>({
     defaultValues: Object.fromEntries(fields.map((field) => [field.name, field.defaultValue ?? ""]))
   });
 
+  const openCreateRecord = useCallback((): void => {
+    setEditing(null);
+    setError(null);
+    form.reset();
+    setOpen(true);
+  }, [form]);
+
+  useEffect(() => {
+    if (!canCreate) return undefined;
+    const handleCreateShortcut = (): void => openCreateRecord();
+    window.addEventListener(APP_SHORTCUT_EVENT, handleCreateShortcut);
+    return () => window.removeEventListener(APP_SHORTCUT_EVENT, handleCreateShortcut);
+  }, [canCreate, openCreateRecord]);
+
   const saveMutation = useMutation({
     mutationFn: (values: CrudFormValues) =>
       editing
@@ -160,9 +191,11 @@ export function CrudPage<TRecord extends CrudRecord>({
           : invokeApi<TRecord>(createChannel, token ?? undefined, values),
     onSuccess: async () => {
       setOpen(false);
+      const wasEditing = !!editing;
       setEditing(null);
       form.reset();
       await client.invalidateQueries({ queryKey: [queryKey] });
+      showToast(wasEditing ? "تم تعديل السجل بنجاح" : "تم إضافة السجل بنجاح", "success");
     },
     onError: (mutationError) => setError((mutationError as Error).message)
   });
@@ -171,20 +204,29 @@ export function CrudPage<TRecord extends CrudRecord>({
     mutationFn: (id: string) => invokeApi<TRecord>(disableChannel ?? "", token ?? undefined, id),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: [queryKey] });
+      showToast("تم تعطيل السجل بنجاح", "success");
+    },
+    onError: (err) => {
+      showToast((err as Error).message, "error");
     }
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => invokeApi<void>(deleteChannel ?? "", token ?? undefined, id),
+    mutationFn: (request: { id: string; reason: string }) => invokeApi<void>(deleteChannel ?? "", token ?? undefined, request),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: [queryKey] });
+      showToast("تم حذف السجل بنجاح", "success");
     },
     onError: (err) => {
-      alert((err as Error).message);
+      showToast((err as Error).message, "error");
     }
   });
 
   const rows = query.data ?? [];
+  const showInitialLoading = useDelayedVisibility(query.isPending && query.data === undefined);
+  const isClientNetworkFailure =
+    apiClient.getMode() === "CLIENT" &&
+    (getSharedLanClient().getStatus() === "DISCONNECTED" || getSharedLanClient().getStatus() === "RECONNECTING");
   const statusOptions = useMemo(
     () =>
       Array.from(new Set(rows.map((row) => row.status).filter((status): status is string => Boolean(status))))
@@ -217,9 +259,12 @@ export function CrudPage<TRecord extends CrudRecord>({
 
   const tableColumns = useMemo<Array<ColumnDef<TRecord>>>(
     () => [
-      ...columns.map((column) => ({
+      ...columns.map((column): ColumnDef<TRecord> => ({
         header: column.header,
-        accessorKey: column.key
+        accessorKey: column.key,
+        ...(column.key === "status"
+          ? { cell: ({ row }) => translateStatus(row.original.status ?? "") }
+          : {})
       })),
       {
         id: "actions",
@@ -241,7 +286,7 @@ export function CrudPage<TRecord extends CrudRecord>({
               </Button>
             )}
             {disableChannel && canDisable && row.original.status !== "DISABLED" && (
-              <Button type="button" variant="danger" onClick={() => disableMutation.mutate(row.original.id)}>
+              <Button type="button" variant="danger" onClick={() => setDisableTarget(row.original)}>
                 <Power size={15} />
                 تعطيل
               </Button>
@@ -269,11 +314,7 @@ export function CrudPage<TRecord extends CrudRecord>({
           canCreate ? (
             <Button
               type="button"
-              onClick={() => {
-                setEditing(null);
-                form.reset();
-                setOpen(true);
-              }}
+              onClick={openCreateRecord}
             >
               <Plus size={16} />
               إضافة
@@ -281,8 +322,23 @@ export function CrudPage<TRecord extends CrudRecord>({
           ) : null
         }
       />
-      <section className="mb-4 rounded-lg border border-line bg-white p-3 shadow-sm">
-        <div className="grid grid-cols-[minmax(220px,1fr)_220px_auto_auto] items-end gap-3">
+      <FilterPanel
+        className="section-panel mb-5"
+        hint="اعثر على السجل بسرعة أو صفِّ النتائج حسب الحالة"
+        filtersActive={Boolean(search || statusFilter)}
+        summary={
+          <span className="rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-xs font-extrabold text-blue-700">
+            {filteredRows.length} نتيجة
+          </span>
+        }
+        actions={
+          <Button type="button" variant="secondary" loading={query.isFetching} onClick={() => void query.refetch()}>
+            <RefreshCw size={16} className={query.isFetching ? "animate-spin" : ""} />
+            تحديث
+          </Button>
+        }
+      >
+        <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-2 xl:grid-cols-[minmax(240px,1fr)_220px_auto]">
           <Field label="بحث">
             <div className="relative">
               <Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -316,27 +372,57 @@ export function CrudPage<TRecord extends CrudRecord>({
             <X size={16} />
             مسح
           </Button>
-          <Button type="button" variant="secondary" loading={query.isFetching} onClick={() => void query.refetch()}>
-            <RefreshCw size={16} className={query.isFetching ? "animate-spin" : ""} />
-            تحديث
+        </div>
+      </FilterPanel>
+      {query.isPending && query.data === undefined ? (
+        showInitialLoading ? (
+          <div className="flex min-h-48 items-center justify-center gap-2 rounded-lg border border-line bg-white text-sm font-bold text-slate-600" role="status">
+            <LoaderCircle size={18} className="animate-spin text-blue-600" />
+            جاري تحميل البيانات من السيرفر...
+          </div>
+        ) : (
+          <div className="min-h-48 rounded-lg border border-line bg-white" aria-hidden="true" />
+        )
+      ) : query.isError && query.data === undefined ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-5 text-center text-sm text-red-800">
+          <p className="font-bold">
+            {isClientNetworkFailure
+              ? "تعذر جلب البيانات لأن الاتصال بالسيرفر غير متاح."
+              : (query.error as Error).message || "تعذر جلب البيانات."}
+          </p>
+          <Button type="button" variant="secondary" className="mt-3" onClick={() => void query.refetch()}>
+            <RefreshCw size={15} />
+            إعادة المحاولة
           </Button>
         </div>
-        <div className="mt-3 text-xs font-semibold text-slate-500">
-          النتائج المعروضة: {filteredRows.length}
-        </div>
-      </section>
-      <DataTable
-        data={paginatedRows}
-        columns={tableColumns}
-        onRowDoubleClick={(row) => {
-          if (canEdit) {
-            setEditing(row);
-            form.reset(row as unknown as CrudFormValues);
-            setOpen(true);
-          }
-        }}
-        onRowContextMenu={canDelete && deleteChannel ? handleContextMenu : undefined}
-      />
+      ) : (
+        <>
+          {query.isFetching && query.data !== undefined && (
+            <div className="mb-2 flex items-center gap-2 text-xs font-bold text-blue-600" role="status">
+              <LoaderCircle size={13} className="animate-spin" />
+              جاري تحديث البيانات...
+            </div>
+          )}
+          {query.isError && query.data !== undefined && (
+            <div className="mb-2 flex items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+              <span>تعذر تحديث البيانات؛ تم الإبقاء على آخر بيانات ناجحة.</span>
+              <Button type="button" variant="secondary" onClick={() => void query.refetch()}>إعادة المحاولة</Button>
+            </div>
+          )}
+          <DataTable
+            data={paginatedRows}
+            columns={tableColumns}
+            onRowDoubleClick={(row) => {
+              if (canEdit) {
+                setEditing(row);
+                form.reset(row as unknown as CrudFormValues);
+                setOpen(true);
+              }
+            }}
+            onRowContextMenu={canDelete && deleteChannel ? handleContextMenu : undefined}
+          />
+        </>
+      )}
 
       {contextMenuPos && contextMenuRow && (
         <div
@@ -347,11 +433,13 @@ export function CrudPage<TRecord extends CrudRecord>({
             top: `${contextMenuPos.y}px`,
             zIndex: 9999
           }}
-          className="min-w-[180px] rounded-lg border border-slate-200 bg-white/95 p-1.5 shadow-2xl backdrop-blur-md text-right font-medium text-slate-700"
+          className="min-w-[190px] rounded-xl border border-slate-200 bg-white/95 p-1.5 text-right font-medium text-slate-700 shadow-2xl backdrop-blur-md"
+          role="menu"
         >
           <button
             type="button"
-            className="flex w-full items-center justify-end gap-2 rounded px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors"
+            className="flex min-h-10 w-full items-center justify-end gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            role="menuitem"
             onClick={() => {
               closeContextMenu();
               handleDeleteContextMenu(contextMenuRow);
@@ -363,7 +451,7 @@ export function CrudPage<TRecord extends CrudRecord>({
         </div>
       )}
       {totalPages > 1 && (
-        <div className="mt-3 flex items-center justify-between border-t border-line pt-3 px-1">
+        <nav className="mt-4 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm" aria-label="صفحات النتائج">
           <div className="text-xs text-slate-500 font-semibold">
             عرض {Math.min((currentPage - 1) * pageSize + 1, totalRows)} - {Math.min(currentPage * pageSize, totalRows)} من {totalRows} عناصر
           </div>
@@ -395,7 +483,7 @@ export function CrudPage<TRecord extends CrudRecord>({
               variant="secondary"
               className="h-8 px-2 text-xs font-semibold flex items-center gap-1"
               disabled={currentPage === totalPages}
-              onClick={() => setCurrentPage((prev) => Math.min(prev + 1, 1))}
+              onClick={() => setCurrentPage((previous) => nextPage(previous, totalPages))}
             >
               التالي
               <ChevronLeft size={14} />
@@ -410,13 +498,13 @@ export function CrudPage<TRecord extends CrudRecord>({
               الأخير
             </Button>
           </div>
-        </div>
+        </nav>
       )}
 
       {deleteEntity && (
         <Modal
           title="حذف نهائي"
-          open
+          open={!confirmDeleteOpen}
           onClose={() => {
             setDeleteEntity(null);
             setDeleteSafety(null);
@@ -438,11 +526,8 @@ export function CrudPage<TRecord extends CrudRecord>({
                   type="button"
                   variant="danger"
                   onClick={() => {
-                    if (confirm("هل أنت متأكد من الحذف النهائي؟ لا يمكن التراجع عن هذه العملية.")) {
-                      deleteMutation.mutate(deleteEntity.record.id);
-                      setDeleteEntity(null);
-                      setDeleteSafety(null);
-                    }
+                    setDeleteReason("");
+                    setConfirmDeleteOpen(true);
                   }}
                 >
                   <Trash size={14} />
@@ -491,41 +576,95 @@ export function CrudPage<TRecord extends CrudRecord>({
           )}
         </Modal>
       )}
-      <Modal title={editing ? "تعديل" : "إضافة"} open={open} onClose={() => setOpen(false)}>
+      <Modal title={editing ? `تعديل — ${title}` : `إضافة — ${title}`} open={open} onClose={() => setOpen(false)}>
         <form
-          className="grid grid-cols-2 gap-3"
+          className="grid grid-cols-1 gap-4 sm:grid-cols-2"
           onSubmit={form.handleSubmit((values) => {
             setError(null);
             saveMutation.mutate(values);
           })}
         >
-          {fields.map((field) => (
-            <Field key={field.name} label={field.label}>
-              {field.type === "select" ? (
-                <Select {...form.register(field.name)}>
-                  <option value="">اختر</option>
-                  {field.options?.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </Select>
-              ) : (
-                <Input type={field.type ?? "text"} {...form.register(field.name, { valueAsNumber: field.type === "number" })} />
-              )}
-            </Field>
-          ))}
-          {error && <div className="col-span-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
-          <div className="col-span-2 flex justify-end gap-2">
+          {fields.map((field, index) => {
+            const fieldError = form.formState.errors[field.name]?.message;
+            const suggestionListId = `crud-${queryKey}-${field.name}-suggestions`.replace(/[^a-zA-Z0-9_-]/g, "-");
+            return (
+              <Field key={field.name} label={field.label}>
+                {field.type === "select" ? (
+                  <Select {...form.register(field.name)} aria-invalid={Boolean(fieldError)} autoFocus={index === 0}>
+                    <option value="">اختر</option>
+                    {field.options?.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    type={field.type ?? "text"}
+                    list={field.suggestions?.length ? suggestionListId : undefined}
+                    placeholder={field.placeholder}
+                    {...form.register(field.name, { valueAsNumber: field.type === "number" })}
+                    aria-invalid={Boolean(fieldError)}
+                    autoFocus={index === 0}
+                  />
+                )}
+                {field.suggestions?.length ? (
+                  <datalist id={suggestionListId}>
+                    {field.suggestions.map((suggestion) => <option key={suggestion} value={suggestion} />)}
+                  </datalist>
+                ) : null}
+                {fieldError && <span className="mt-1.5 block text-xs font-bold text-red-600">{String(fieldError)}</span>}
+              </Field>
+            );
+          })}
+          {error && <div className="col-span-full rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-700" role="alert">{error}</div>}
+          <div className="col-span-full flex justify-end gap-2 border-t border-slate-200 pt-4">
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
               إلغاء
             </Button>
-            <Button type="submit" disabled={saveMutation.isPending}>
-              حفظ
+            <Button type="submit" loading={saveMutation.isPending} disabled={saveMutation.isPending}>
+              {saveMutation.isPending ? "جاري الحفظ..." : "حفظ"}
             </Button>
           </div>
         </form>
       </Modal>
+      <ConfirmDialog
+        open={disableTarget !== null}
+        title="تأكيد التعطيل"
+        message={`هل تريد تعطيل "${disableTarget ? recordLabel(disableTarget) : "السجل"}"؟`}
+        confirmLabel="نعم، عطّل"
+        dangerous
+        onConfirm={() => {
+          if (disableTarget) disableMutation.mutate(disableTarget.id);
+          setDisableTarget(null);
+        }}
+        onCancel={() => setDisableTarget(null)}
+      />
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="تأكيد الحذف النهائي"
+        message={`هل أنت متأكد من حذف "${deleteEntity ? recordLabel(deleteEntity.record) : "السجل"}" نهائيًا؟ لا يمكن التراجع عن هذه العملية.`}
+        confirmLabel="نعم، احذف نهائياً"
+        cancelLabel="إلغاء"
+        dangerous
+        reasonRequired
+        reason={deleteReason}
+        onReasonChange={setDeleteReason}
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (deleteEntity) {
+            deleteMutation.mutate({ id: deleteEntity.record.id, reason: deleteReason });
+            setDeleteEntity(null);
+            setDeleteSafety(null);
+          }
+          setDeleteReason("");
+          setConfirmDeleteOpen(false);
+        }}
+        onCancel={() => {
+          setDeleteReason("");
+          setConfirmDeleteOpen(false);
+        }}
+      />
     </section>
   );
 }

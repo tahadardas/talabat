@@ -6,3 +6,6 @@ export * from "./operations";
 export * from "./settings";
 export * from "./import";
 export * from "./search";
+export * from "./maintenance";
+export * from "./network";
+export * from "./fleetAssets";

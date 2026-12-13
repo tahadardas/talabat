@@ -8,7 +8,7 @@ export const createCustomerSchema = z.object({
 });
 
 export const createProjectSchema = z.object({
-  customerId: z.string().uuid(),
+  customerId: z.string().trim().min(1, "الزبون مطلوب"),
   name: z.string().trim().min(1).max(200),
   area: z.string().trim().max(200).optional().default(""),
   address: z.string().trim().max(500).optional().default("")
@@ -17,13 +17,14 @@ export const createProjectSchema = z.object({
 export const createVehicleSchema = z.object({
   vehicleNo: z.string().trim().min(1).max(80),
   plateNo: z.string().trim().min(1).max(80),
+  modelName: z.string().trim().max(160).optional().default(""),
   type: z.string().trim().max(120).optional().default(""),
   ownership: z.preprocess((value) => (value === "" || value == null ? "owned" : value), z.enum(["owned", "rented"])).default("owned"),
   rentalOwnerName: z.string().trim().max(200).optional().default(""),
   rentalStartDate: z.string().trim().max(20).optional().default(""),
   rentalEndDate: z.string().trim().max(20).optional().default(""),
-  defaultDriverId: z.preprocess((val) => (val === "" ? null : val), z.string().uuid().nullable().optional()),
-  pumpTypeId: z.preprocess((val) => (val === "" ? null : val), z.string().uuid().nullable().optional())
+  defaultDriverId: z.preprocess((val) => (val === "" ? null : val), z.string().trim().min(1).nullable().optional()),
+  pumpTypeId: z.preprocess((val) => (val === "" ? null : val), z.string().trim().min(1).nullable().optional())
 });
 
 export const createDriverSchema = z.object({

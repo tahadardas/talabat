@@ -1,12 +1,17 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, X } from "lucide-react";
+import { FileDown, Printer, RefreshCw, X } from "lucide-react";
+import defaultBrandLogoUrl from "../assets/ready-mix-logo.png?inline";
 import { DataTable } from "../components/DataTable";
+import { FilterPanel } from "../components/FilterPanel";
+import { useToast } from "../components/ToastProvider";
 import { Button, Field, Input, PageTitle, Select, StatCard } from "../components/ui";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { buildStandardReportHtml } from "../lib/printDocuments";
 import type {
+  BootstrapData,
   ConcreteGrade,
   Customer,
   Mixture,
@@ -51,6 +56,7 @@ const emptyReport: PumpReport = {
 
 export function PumpReportPage(): JSX.Element {
   const auth = useAuth();
+  const toast = useToast();
   const [filters, setFilters] = useState<PumpReportFilters>({
     fromDate: today,
     toDate: today,
@@ -73,12 +79,90 @@ export function PumpReportPage(): JSX.Element {
     enabled: auth.has("reports.view")
   });
 
+  const bootstrap = useQuery({
+    queryKey: ["bootstrap"],
+    queryFn: () => invokeApi<BootstrapData>("bootstrap.get", auth.token ?? undefined)
+  });
+
   const projects = useMemo(() => {
     const rows = filterData.data?.projects ?? [];
     return filters.customerId ? rows.filter((project) => project.customerId === filters.customerId) : rows;
   }, [filterData.data?.projects, filters.customerId]);
 
   const data = report.data ?? emptyReport;
+
+  const buildReportDocument = (): string => {
+    const settings = bootstrap.data?.settings;
+    if (!settings) throw new Error("إعدادات الشركة غير متوفرة للطباعة.");
+    return buildStandardReportHtml({
+      settings,
+      fallbackLogoSource: defaultBrandLogoUrl,
+      titleAr: "تقرير المضخات وأنواع الصب",
+      titleEn: "Pumps Report",
+      filters,
+      orientation: "landscape",
+      stats: [
+        { label: "الطلبيات", value: formatNumber(data.totals.totalOrderCount) },
+        { label: "الإيصالات", value: formatNumber(data.totals.totalTicketCount) },
+        { label: "المطلوب م3", value: formatNumber(data.totals.totalRequestedQuantityM3) },
+        { label: "المحمل م3", value: formatNumber(data.totals.totalLoadedQuantityM3) },
+        { label: "مصروف الإسمنت", value: formatNumber(data.totals.totalCementConsumptionKg) }
+      ],
+      tables: [
+        {
+          title: "الملخص حسب نوع الصب",
+          headers: ["نوع الصب", "الطلبيات", "الإيصالات", "الكمية م3", "مصروف الإسمنت", "النسبة"],
+          rows: data.summary.map((row) => [
+            row.pumpTypeName,
+            String(row.totalOrderCount),
+            String(row.totalTicketCount),
+            formatNumber(row.totalLoadedQuantityM3),
+            formatNumber(row.totalCementConsumptionKg),
+            `${formatNumber(row.percentageOfTotal)}%`
+          ])
+        },
+        {
+          title: "تفاصيل الطلبيات",
+          headers: ["التاريخ", "الطلبية", "الزبون", "المشروع", "المنطقة", "نوع الصب", "العيار", "المطلوب م3", "المحمل م3", "مصروف الإسمنت", "الإيصالات", "الحالة"],
+          rows: data.rows.map((row) => [
+            row.orderDate,
+            String(row.orderNo),
+            row.customerName,
+            row.projectName,
+            row.projectArea,
+            row.pumpTypeName || "غير محدد",
+            row.concreteGradeName,
+            formatNumber(row.requestedQuantityM3),
+            formatNumber(row.loadedQuantityM3),
+            formatNumber(row.cementConsumptionKg),
+            String(row.activeTicketCount),
+            orderStatusLabels[row.orderStatus] ?? row.orderStatus
+          ])
+        }
+      ]
+    });
+  };
+
+  const printReport = useMutation({
+    mutationFn: () => invokeApi<boolean>("print.html", auth.token ?? undefined, {
+      html: buildReportDocument(),
+      pageSize: "A4",
+      orientation: "landscape",
+      marginMm: 8,
+      silent: false
+    }),
+    onError: (error: Error) => toast.showToast(error.message || "تعذرت طباعة تقرير المضخات.", "error")
+  });
+  const exportPdf = useMutation({
+    mutationFn: () => invokeApi<string | null>("print.exportPdf", auth.token ?? undefined, {
+      html: buildReportDocument(),
+      defaultFileName: `pumps-report-${filters.fromDate}-${filters.toDate}.pdf`,
+      pageSize: "A4",
+      orientation: "landscape",
+      marginMm: 8
+    }),
+    onError: (error: Error) => toast.showToast(error.message || "تعذر تصدير تقرير المضخات.", "error")
+  });
 
   const summaryColumns: Array<ColumnDef<PumpReportSummaryRow>> = [
     { header: "نوع الصب", accessorKey: "pumpTypeName" },
@@ -121,15 +205,40 @@ export function PumpReportPage(): JSX.Element {
       <PageTitle
         title="تقرير المضخات وأنواع الصب"
         actions={
-          <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
-            <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
-            تحديث
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
+              <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
+              تحديث
+            </Button>
+            {auth.has("reports.export_pdf") && (
+              <Button type="button" variant="secondary" loading={exportPdf.isPending} onClick={() => exportPdf.mutate()}>
+                <FileDown size={16} />
+                PDF
+              </Button>
+            )}
+            {auth.has("reports.print") && (
+              <Button type="button" loading={printReport.isPending} onClick={() => printReport.mutate()}>
+                <Printer size={16} />
+                طباعة
+              </Button>
+            )}
+          </div>
         }
       />
 
-      <section className="mb-4 rounded-lg border border-line bg-white p-3 shadow-sm">
-        <div className="grid grid-cols-[repeat(4,minmax(170px,1fr))_auto] items-end gap-3">
+      <FilterPanel
+        className="mb-4 rounded-lg border border-line bg-white shadow-sm"
+        filtersActive={Boolean(
+          filters.pumpTypeId ||
+            filters.customerId ||
+            filters.projectId ||
+            filters.materialKey ||
+            filters.statusMode !== "POSTED_ONLY" ||
+            filters.fromDate !== today ||
+            filters.toDate !== today
+        )}
+      >
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(170px,1fr))_auto]">
           <Field label="من تاريخ">
             <Input type="date" value={filters.fromDate} onChange={(event) => setFilters({ ...filters, fromDate: event.target.value })} />
           </Field>
@@ -199,9 +308,9 @@ export function PumpReportPage(): JSX.Element {
           </Field>
         </div>
         <div className="mt-3 text-xs font-semibold text-slate-500">النتائج: {data.rows.length} طلبية.</div>
-      </section>
+      </FilterPanel>
 
-      <section className="mb-4 grid grid-cols-5 gap-3">
+      <section className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard title="الطلبيات" value={formatNumber(data.totals.totalOrderCount)} />
         <StatCard title="الإيصالات" value={formatNumber(data.totals.totalTicketCount)} />
         <StatCard title="المطلوب م3" value={formatNumber(data.totals.totalRequestedQuantityM3)} />
@@ -261,6 +370,14 @@ function OrderStatusBadge({ status }: { status: string }): JSX.Element {
     </span>
   );
 }
+
+const orderStatusLabels: Record<string, string> = {
+  DRAFT: "مسودة",
+  POSTED: "مرحل",
+  UNPOSTED: "إلغاء ترحيل",
+  CLOSED: "مغلق",
+  CANCELLED: "ملغى"
+};
 
 function formatNumber(value: number): string {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);

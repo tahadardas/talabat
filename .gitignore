@@ -17,3 +17,8 @@ backups/
 userData/
 ProgramData/
 firebase-debug.log
+
+# Local installer outputs and scratch files
+apps/desktop/dist-*/
+tmp/
+electron.vite.config.*.mjs

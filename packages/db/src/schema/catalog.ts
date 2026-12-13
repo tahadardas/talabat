@@ -11,6 +11,7 @@ export const customers = sqliteTable(
     address: text("address").notNull().default(""),
     taxNumber: text("tax_number").notNull().default(""),
     status: text("status").$type<RecordStatus>().notNull().default("ACTIVE"),
+    version: integer("version").notNull().default(1),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     legacySource: text("legacy_source"),
@@ -36,6 +37,7 @@ export const projects = sqliteTable(
     area: text("area").notNull().default(""),
     address: text("address").notNull().default(""),
     status: text("status").$type<RecordStatus>().notNull().default("ACTIVE"),
+    version: integer("version").notNull().default(1),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     legacySource: text("legacy_source"),
@@ -57,6 +59,7 @@ export const drivers = sqliteTable("drivers", {
   phone: text("phone").notNull().default(""),
   licenseNo: text("license_no").notNull().default(""),
   status: text("status").$type<RecordStatus>().notNull().default("ACTIVE"),
+  version: integer("version").notNull().default(1),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
   legacySource: text("legacy_source"),
@@ -72,6 +75,7 @@ export const vehicles = sqliteTable(
     id: text("id").primaryKey(),
     vehicleNo: text("vehicle_no").notNull(),
     plateNo: text("plate_no").notNull(),
+    modelName: text("model_name").notNull().default(""),
     type: text("type").notNull().default(""),
     ownership: text("ownership").notNull().default("owned"),
     rentalOwnerName: text("rental_owner_name").notNull().default(""),
@@ -80,12 +84,14 @@ export const vehicles = sqliteTable(
     defaultDriverId: text("default_driver_id").references(() => drivers.id, { onDelete: "set null" }),
     pumpTypeId: text("pump_type_id").references(() => pumpTypes.id, { onDelete: "set null" }),
     status: text("status").$type<RecordStatus>().notNull().default("ACTIVE"),
+    version: integer("version").notNull().default(1),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     legacySource: text("legacy_source"),
     importedAt: text("imported_at"),
     searchVehicleNo: text("search_vehicle_no"),
     searchPlateNo: text("search_plate_no"),
+    searchModelName: text("search_model_name"),
     usageCount: integer("usage_count").notNull().default(0),
     lastUsedAt: text("last_used_at")
   },
@@ -93,7 +99,8 @@ export const vehicles = sqliteTable(
     vehicleNoUnique: uniqueIndex("vehicles_vehicle_no_unique").on(table.vehicleNo),
     plateNoIdx: index("vehicles_plate_no_idx").on(table.plateNo),
     searchVehicleNoIdx: index("vehicles_search_no_idx").on(table.searchVehicleNo),
-    searchPlateNoIdx: index("vehicles_search_plate_idx").on(table.searchPlateNo)
+    searchPlateNoIdx: index("vehicles_search_plate_idx").on(table.searchPlateNo),
+    searchModelNameIdx: index("vehicles_search_model_name_idx").on(table.searchModelName)
   })
 );
 

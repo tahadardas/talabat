@@ -53,6 +53,8 @@ export const users = sqliteTable(
       .notNull()
       .references(() => roles.id, { onDelete: "restrict" }),
     isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    mustChangePassword: integer("must_change_password", { mode: "boolean" }).notNull().default(false),
+    version: integer("version").notNull().default(1),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull()
   },

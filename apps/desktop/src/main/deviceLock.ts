@@ -135,7 +135,33 @@ export function buildFingerprint(info: HardwareInfo): DeviceFingerprint {
   };
 }
 
+const hardwareInfoCommand = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "$board = (Get-CimInstance Win32_BaseBoard | Select-Object -First 1 -ExpandProperty SerialNumber)",
+  "$bios = (Get-CimInstance Win32_BIOS | Select-Object -First 1 -ExpandProperty SerialNumber)",
+  "$uuid = (Get-CimInstance Win32_ComputerSystemProduct | Select-Object -First 1 -ExpandProperty UUID)",
+  "$drive = $env:SystemDrive",
+  "$volume = (Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$drive'\" | Select-Object -First 1 -ExpandProperty VolumeSerialNumber)",
+  "$machineGuid = (Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Cryptography' -Name MachineGuid).MachineGuid",
+  "[pscustomobject]@{ motherboardSerial = $board; biosSerial = $bios; biosUuid = $uuid; systemDriveSerial = $volume; machineGuid = $machineGuid } | ConvertTo-Json -Compress"
+].join("; ");
+
 export async function getCurrentHardwareInfo(): Promise<HardwareInfo> {
+  const payload = await readPowerShellJson(hardwareInfoCommand);
+  if (payload) {
+    const readValue = (key: string): string | null => {
+      const raw = payload[key];
+      return typeof raw === "string" ? normalizeHardwareValue(raw) : null;
+    };
+    return {
+      motherboardSerial: readValue("motherboardSerial"),
+      biosSerial: readValue("biosSerial"),
+      biosUuid: readValue("biosUuid"),
+      systemDriveSerial: readValue("systemDriveSerial"),
+      machineGuid: readValue("machineGuid")
+    };
+  }
+
   const [motherboardSerial, biosSerial, biosUuid, systemDriveSerial, machineGuid] = await Promise.all([
     readPowerShellValue("(Get-CimInstance Win32_BaseBoard | Select-Object -First 1 -ExpandProperty SerialNumber)"),
     readPowerShellValue("(Get-CimInstance Win32_BIOS | Select-Object -First 1 -ExpandProperty SerialNumber)"),
@@ -361,6 +387,24 @@ async function readPowerShellValue(command: string): Promise<string | null> {
       timeout: 8000
     });
     return normalizeHardwareValue(stdout);
+  } catch {
+    return null;
+  }
+}
+
+async function readPowerShellJson(command: string): Promise<Record<string, unknown> | null> {
+  try {
+    const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
+      windowsHide: true,
+      timeout: 15000,
+      maxBuffer: 1024 * 1024
+    });
+    const trimmed = stdout.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
   }

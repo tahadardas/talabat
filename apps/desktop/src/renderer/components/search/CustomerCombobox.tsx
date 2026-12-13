@@ -1,6 +1,7 @@
 import React from "react";
 import { SmartCombobox, SmartSearchResult } from "./SmartCombobox";
 import { useAuth } from "../../lib/auth";
+import { invokeApi } from "../../lib/api";
 
 interface CustomerComboboxProps {
   value?: string;
@@ -24,15 +25,7 @@ export function CustomerCombobox({
   const { token } = useAuth();
 
   const onSearch = async (query: string): Promise<SmartSearchResult[]> => {
-    const response = await window.readyMixApi.invoke<SmartSearchResult[]>("search.customers", {
-      token: token || "",
-      data: { query }
-    });
-
-    if (response.ok) {
-      return response.data;
-    }
-    return [];
+    return invokeApi<SmartSearchResult[]>("search.customers", token || "", { query });
   };
 
   return (

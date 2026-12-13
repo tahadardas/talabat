@@ -31,6 +31,8 @@ export function DelegatesPage(): JSX.Element {
       ]}
       canCreate={auth.has("settings.edit")}
       canEdit={auth.has("settings.edit")}
+      canDelete={auth.isAdmin}
+      deleteChannel="delegates.delete"
       canDisable={auth.has("settings.edit")}
     />
   );

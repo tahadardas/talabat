@@ -62,7 +62,8 @@ export class SearchRepository {
       return [];
     }
 
-    this.rebuildGlobalSearchIndex();
+    const tokens = normalized.split(" ").filter((t) => t.length > 0);
+    const prefix = tokens.length > 0 ? tokens[0] : normalized;
 
     const rows = this.sqlite
       .prepare(
@@ -85,9 +86,49 @@ export class SearchRepository {
       .all(`%${normalized}%`, Math.max(limit * 3, 30)) as SearchIndexStoredRow[];
 
     return rows
-      .map((row) => this.toGlobalSearchResult(row, normalized))
+      .map((row) => this.toGlobalSearchResult(row, normalized, tokens))
       .sort((a, b) => b.score - a.score)
       .slice(0, limit);
+  }
+
+  public ensureSearchIndex(): void {
+    const count = this.sqlite.prepare("SELECT COUNT(*) as cnt FROM search_index").get() as { cnt: number };
+    if (count.cnt === 0) {
+      this.rebuildGlobalSearchIndex();
+    }
+  }
+
+  public upsertSearchIndex(row: SearchIndexInput): void {
+    const existing = this.sqlite
+      .prepare("SELECT id FROM search_index WHERE entity_type = ? AND entity_id = ?")
+      .get(row.entityType, row.entityId) as { id: string } | undefined;
+
+    if (existing) {
+      this.sqlite
+        .prepare(
+          `
+          UPDATE search_index
+          SET title = ?, subtitle = ?, search_text = ?, route = ?, metadata_json = ?, last_indexed_at = ?
+          WHERE entity_type = ? AND entity_id = ?
+          `
+        )
+        .run(row.title, row.subtitle, row.searchText, row.route, row.metadataJson, row.lastIndexedAt, row.entityType, row.entityId);
+    } else {
+      this.sqlite
+        .prepare(
+          `
+          INSERT INTO search_index (id, entity_type, entity_id, title, subtitle, search_text, route, metadata_json, last_indexed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `
+        )
+        .run(createId(), row.entityType, row.entityId, row.title, row.subtitle, row.searchText, row.route, row.metadataJson, row.lastIndexedAt);
+    }
+  }
+
+  public deleteSearchIndex(entityType: string, entityId: string): void {
+    this.sqlite
+      .prepare("DELETE FROM search_index WHERE entity_type = ? AND entity_id = ?")
+      .run(entityType, entityId);
   }
 
   public rebuildGlobalSearchIndex(): void {
@@ -236,6 +277,7 @@ export class SearchRepository {
         id: vehicles.id,
         vehicleNo: vehicles.vehicleNo,
         plateNo: vehicles.plateNo,
+        modelName: vehicles.modelName,
         type: vehicles.type,
         ownership: vehicles.ownership,
         usageCount: vehicles.usageCount,
@@ -251,8 +293,10 @@ export class SearchRepository {
           or(
             like(vehicles.searchVehicleNo, `%${normalized}%`),
             like(vehicles.searchPlateNo, `%${normalized}%`),
+            like(vehicles.searchModelName, `%${normalized}%`),
             like(vehicles.vehicleNo, `%${query}%`),
-            like(vehicles.plateNo, `%${query}%`)
+            like(vehicles.plateNo, `%${query}%`),
+            like(vehicles.modelName, `%${query}%`)
           )
         )
       )
@@ -261,12 +305,12 @@ export class SearchRepository {
 
     const items: RankableItem[] = rows.map(r => ({
       id: r.id,
-      name: `${r.vehicleNo} (${r.plateNo})`,
-      searchName: `${normalizeArabicSearchText(r.vehicleNo)} ${normalizeArabicSearchText(r.plateNo)}`,
+      name: `${r.vehicleNo} (${r.plateNo})${r.modelName ? ` — ${r.modelName}` : ""}`,
+      searchName: `${normalizeArabicSearchText(r.vehicleNo)} ${normalizeArabicSearchText(r.plateNo)} ${normalizeArabicSearchText(r.modelName)}`,
       usageCount: r.usageCount,
       lastUsedAt: r.lastUsedAt || undefined,
-      description: `${r.type} | ${r.ownership === "rented" ? "إيجار" : "ملك"} ${r.defaultDriverName ? "| سائق: " + r.defaultDriverName : ""}`,
-      metadata: { defaultDriverId: r.defaultDriverId, ownership: r.ownership }
+      description: `${r.modelName ? `${r.modelName} | ` : ""}${r.type} | ${r.ownership === "rented" ? "إيجار" : "ملك"} ${r.defaultDriverName ? "| سائق: " + r.defaultDriverName : ""}`,
+      metadata: { defaultDriverId: r.defaultDriverId, ownership: r.ownership, modelName: r.modelName }
     }));
 
     return rankSearchResults(items, query);
@@ -805,7 +849,7 @@ export class SearchRepository {
     };
   }
 
-  private toGlobalSearchResult(row: SearchIndexStoredRow, normalizedQuery: string): GlobalSearchResult {
+  private toGlobalSearchResult(row: SearchIndexStoredRow, normalizedQuery: string, queryTokens: string[]): GlobalSearchResult {
     const title = normalizeArabicSearchText(row.title);
     const text = row.searchText;
     const tokens = text.split(" ");
@@ -823,6 +867,13 @@ export class SearchRepository {
       score += 250;
     } else if (text.includes(normalizedQuery)) {
       score += 100;
+    }
+
+    const matchedTokens = queryTokens.filter((t) => text.includes(t));
+    if (matchedTokens.length === queryTokens.length && queryTokens.length > 1) {
+      score += 400;
+    } else if (matchedTokens.length > 0) {
+      score += matchedTokens.length * 80;
     }
 
     return {

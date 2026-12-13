@@ -1,12 +1,16 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, X } from "lucide-react";
+import { FileText, Printer, RefreshCw, X } from "lucide-react";
+import defaultBrandLogoUrl from "../assets/ready-mix-logo.png?inline";
 import { DataTable } from "../components/DataTable";
+import { FilterPanel } from "../components/FilterPanel";
 import { Button, Field, Input, PageTitle, StatCard } from "../components/ui";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import type { RentalPumpReportRow, RentalReport, RentalVehicleOwnerSummaryRow, RentalVehicleReportRow } from "../lib/types";
+import { buildRentedAssetsReportHtml } from "../lib/printDocuments";
+import type { BootstrapData, RentalPumpReportRow, RentalReport, RentalVehicleOwnerSummaryRow, RentalVehicleReportRow } from "../lib/types";
+import { useToast } from "../components/ToastProvider";
 
 const today = new Date().toISOString().slice(0, 10);
 
@@ -32,12 +36,18 @@ const emptyReport: RentalReport = {
 
 export function RentalReportPage(): JSX.Element {
   const auth = useAuth();
+  const toast = useToast();
   const [filters, setFilters] = useState<RentalReportFilters>({ fromDate: today, toDate: today });
 
   const report = useQuery({
     queryKey: ["rental-report", filters],
     queryFn: () => invokeApi<RentalReport>("reports.rentals", auth.token ?? undefined, filters),
     enabled: auth.has("reports.view")
+  });
+
+  const bootstrap = useQuery({
+    queryKey: ["bootstrap"],
+    queryFn: () => invokeApi<BootstrapData>("bootstrap.get", auth.token ?? undefined)
   });
 
   const data = report.data ?? emptyReport;
@@ -80,20 +90,69 @@ export function RentalReportPage(): JSX.Element {
 
   const clearFilters = (): void => setFilters({ fromDate: today, toDate: today });
 
+  const printReport = useMutation({
+    mutationFn: async () => {
+      const settings = bootstrap.data?.settings;
+      if (!settings) throw new Error("إعدادات الشركة غير متوفرة للطباعة.");
+      const html = buildRentedAssetsReportHtml({ settings, report: data, filters, fallbackLogoSource: defaultBrandLogoUrl });
+      return invokeApi<boolean>("print.html", auth.token ?? undefined, {
+        html,
+        pageSize: "A4",
+        orientation: "landscape",
+        marginMm: 10,
+        silent: false
+      });
+    },
+    onError: (error) => toast.showToast((error as Error).message, "error")
+  });
+
+  const exportPdf = useMutation({
+    mutationFn: async () => {
+      const settings = bootstrap.data?.settings;
+      if (!settings) throw new Error("إعدادات الشركة غير متوفرة لتصدير التقرير.");
+      const html = buildRentedAssetsReportHtml({ settings, report: data, filters, fallbackLogoSource: defaultBrandLogoUrl });
+      return invokeApi<string | null>("print.exportPdf", auth.token ?? undefined, {
+        html,
+        defaultFileName: `rented-assets-${filters.fromDate}-${filters.toDate}.pdf`,
+        pageSize: "A4",
+        orientation: "landscape",
+        marginMm: 10
+      });
+    },
+    onError: (error) => toast.showToast((error as Error).message, "error")
+  });
+
   return (
     <section>
       <PageTitle
         title="تقرير المستأجرات"
         actions={
-          <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
-            <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
-            تحديث
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="secondary" loading={report.isFetching} onClick={() => void report.refetch()}>
+              <RefreshCw size={16} className={report.isFetching ? "animate-spin" : ""} />
+              تحديث
+            </Button>
+            {auth.has("reports.export_pdf") && (
+              <Button type="button" variant="secondary" loading={exportPdf.isPending} onClick={() => exportPdf.mutate()}>
+                <FileText size={16} />
+                PDF
+              </Button>
+            )}
+            {auth.has("reports.print") && (
+              <Button type="button" loading={printReport.isPending} onClick={() => printReport.mutate()}>
+                <Printer size={16} />
+                طباعة
+              </Button>
+            )}
+          </div>
         }
       />
 
-      <section className="mb-4 rounded-lg border border-line bg-white p-3 shadow-sm">
-        <div className="grid grid-cols-[180px_180px_auto] items-end gap-3">
+      <FilterPanel
+        className="mb-4 rounded-lg border border-line bg-white shadow-sm"
+        filtersActive={filters.fromDate !== today || filters.toDate !== today}
+      >
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[180px_180px_auto]">
           <Field label="من تاريخ">
             <Input type="date" value={filters.fromDate} onChange={(event) => setFilters({ ...filters, fromDate: event.target.value })} />
           </Field>
@@ -105,9 +164,9 @@ export function RentalReportPage(): JSX.Element {
             مسح
           </Button>
         </div>
-      </section>
+      </FilterPanel>
 
-      <section className="mb-4 grid grid-cols-4 gap-3">
+      <section className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard title="رحلات سيارات مستأجرة" value={formatNumber(data.totals.rentedVehicleTripCount)} />
         <StatCard title="كمية السيارات المستأجرة م3" value={formatNumber(data.totals.rentedVehicleQuantityM3)} />
         <StatCard title="مسافة السيارات المستأجرة كم" value={formatNumber(data.totals.rentedVehicleDistanceKm)} />
@@ -150,5 +209,5 @@ function translateOrderStatus(status: string): string {
 }
 
 function formatNumber(value: number): string {
-  return new Intl.NumberFormat("ar-SY", { maximumFractionDigits: 2 }).format(value);
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
 }

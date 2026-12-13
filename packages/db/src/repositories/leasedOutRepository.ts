@@ -1,18 +1,10 @@
 import type Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import type { AppDatabase } from "../database";
+import type { CreateLeasedOutTicketInput } from "@ready-mix/domain";
 import { leasedOutTickets, type LeasedOutTicket } from "../schema";
 import { createId, timestamps } from "./helpers";
 import { SettingsRepository } from "./settingsRepository";
-
-export interface CreateLeasedOutTicketInput {
-  ticketDate: string;
-  vehicleId: string;
-  customerName: string;
-  deliveredQuantityM3: number;
-  fuelConsumedLiters: number;
-  notes: string;
-}
 
 export interface LeasedOutTicketDetailsRow {
   id: string;
@@ -111,7 +103,12 @@ export class LeasedOutRepository {
     return row;
   }
 
-  public deleteLeasedOutTicket(id: string): void {
+  public getLeasedOutTicket(id: string): LeasedOutTicket | undefined {
+    return this.db.select().from(leasedOutTickets).where(eq(leasedOutTickets.id, id)).get();
+  }
+
+  public deleteLeasedOutTicket(id: string): boolean {
     this.db.delete(leasedOutTickets).where(eq(leasedOutTickets.id, id)).run();
+    return true;
   }
 }

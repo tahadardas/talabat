@@ -1,11 +1,25 @@
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, or, sql } from "drizzle-orm";
 import { AppDatabase } from "../database";
 import { importBatches, importErrors, NewImportBatch, NewImportError } from "../schema/import";
 import { orders, deliveryTickets } from "../schema/operations";
 import { customers, projects, drivers, vehicles, concreteGrades } from "../schema/catalog";
 import { cementStockMovements } from "../schema/cement";
 import { documentCounters } from "../schema/settings";
-import { createId, timestamps, updatedAt } from "./helpers";
+import { createId, updatedAt } from "./helpers";
+import { normalizeArabicSearchText } from "@ready-mix/domain";
+
+export interface LegacyImportSummary {
+  createdCustomers: number;
+  createdProjects: number;
+  createdDrivers: number;
+  createdVehicles: number;
+  createdGrades: number;
+}
+
+function cleanText(value: unknown, fallback = ""): string {
+  const text = value === null || value === undefined ? "" : String(value).trim();
+  return text || fallback;
+}
 
 export class ImportRepository {
   constructor(private readonly db: AppDatabase) {}
@@ -50,8 +64,16 @@ export class ImportRepository {
       movements: any[];
     },
     options?: { cementStockMode?: "OPERATIONAL_ONLY" | "REBUILD_STOCK"; preserveLegacyNumbers?: boolean }
-  ): Promise<void> {
+  ): Promise<LegacyImportSummary> {
     const affectsBalance = options?.cementStockMode === "REBUILD_STOCK";
+    const now = new Date().toISOString();
+    const summary: LegacyImportSummary = {
+      createdCustomers: 0,
+      createdProjects: 0,
+      createdDrivers: 0,
+      createdVehicles: 0,
+      createdGrades: 0
+    };
 
     this.db.transaction((tx) => {
       // Maps to track Frontend ID -> Actual DB ID
@@ -59,61 +81,192 @@ export class ImportRepository {
 
       // 1. Process Customers
       for (const c of data.customers) {
-        const existing = tx.select().from(customers).where(eq(customers.name, c.name)).get();
+        const name = cleanText(c.name, "زبون غير معروف");
+        const normalizedName = normalizeArabicSearchText(name);
+        const existing = tx
+          .select()
+          .from(customers)
+          .where(or(eq(customers.name, name), eq(customers.searchName, normalizedName)))
+          .get();
         if (existing) {
           idMap.set(c.id, existing.id);
+          if (!existing.searchName) {
+            tx.update(customers).set({ searchName: normalizedName, updatedAt: now }).where(eq(customers.id, existing.id)).run();
+          }
         } else {
-          tx.insert(customers).values(c).run();
-          idMap.set(c.id, c.id);
+          const id = c.id || createId();
+          tx.insert(customers).values({
+            id,
+            name,
+            phone: cleanText(c.phone),
+            address: cleanText(c.address),
+            taxNumber: cleanText(c.taxNumber),
+            status: "ACTIVE",
+            createdAt: c.createdAt || now,
+            updatedAt: c.updatedAt || now,
+            legacySource: c.legacySource || "IMPORT",
+            importedAt: now,
+            searchName: normalizedName
+          }).run();
+          idMap.set(c.id, id);
+          summary.createdCustomers++;
         }
       }
 
       // 2. Process Projects
       for (const p of data.projects) {
         const customerId = idMap.get(p.customerId) || p.customerId;
+        const name = cleanText(p.name, "مشروع عام");
+        const normalizedName = normalizeArabicSearchText(name);
         const existing = tx
           .select()
           .from(projects)
-          .where(and(eq(projects.customerId, customerId), eq(projects.name, p.name)))
+          .where(and(eq(projects.customerId, customerId), or(eq(projects.name, name), eq(projects.searchName, normalizedName))))
           .get();
         if (existing) {
           idMap.set(p.id, existing.id);
+          if (!existing.searchName) {
+            tx.update(projects).set({ searchName: normalizedName, updatedAt: now }).where(eq(projects.id, existing.id)).run();
+          }
         } else {
-          tx.insert(projects).values({ ...p, customerId }).run();
-          idMap.set(p.id, p.id);
+          const id = p.id || createId();
+          tx.insert(projects).values({
+            id,
+            customerId,
+            name,
+            area: cleanText(p.area),
+            address: cleanText(p.address),
+            status: "ACTIVE",
+            createdAt: p.createdAt || now,
+            updatedAt: p.updatedAt || now,
+            legacySource: p.legacySource || "IMPORT",
+            importedAt: now,
+            searchName: normalizedName
+          }).run();
+          idMap.set(p.id, id);
+          summary.createdProjects++;
         }
       }
 
-      // 3. Process Drivers
-      for (const d of data.drivers) {
-        const existing = tx.select().from(drivers).where(eq(drivers.name, d.name)).get();
+      // 3. Process Drivers (created automatically from imported ticket rows)
+      for (const d of data.drivers ?? []) {
+        const name = cleanText(d?.name);
+        if (!name) {
+          continue;
+        }
+        const normalizedName = normalizeArabicSearchText(name);
+        const existing = tx
+          .select()
+          .from(drivers)
+          .where(or(eq(drivers.name, name), eq(drivers.searchName, normalizedName)))
+          .get();
         if (existing) {
           idMap.set(d.id, existing.id);
+          if (!existing.searchName) {
+            tx.update(drivers).set({ searchName: normalizedName, updatedAt: now }).where(eq(drivers.id, existing.id)).run();
+          }
         } else {
-          tx.insert(drivers).values(d).run();
-          idMap.set(d.id, d.id);
+          const id = d.id || createId();
+          tx.insert(drivers).values({
+            id,
+            name,
+            phone: cleanText(d.phone),
+            licenseNo: cleanText(d.licenseNo),
+            status: "ACTIVE",
+            createdAt: d.createdAt || now,
+            updatedAt: d.updatedAt || now,
+            legacySource: d.legacySource || "IMPORT",
+            importedAt: now,
+            searchName: normalizedName
+          }).run();
+          idMap.set(d.id || id, id);
+          summary.createdDrivers++;
         }
       }
 
-      // 4. Process Vehicles
-      for (const v of data.vehicles) {
-        const existing = tx.select().from(vehicles).where(eq(vehicles.vehicleNo, v.vehicleNo)).get();
+      // 4. Process Vehicles (created automatically from imported ticket rows)
+      for (const v of data.vehicles ?? []) {
+        const vehicleNo = cleanText(v?.vehicleNo, cleanText(v?.plateNo));
+        if (!vehicleNo) {
+          continue;
+        }
+        const plateNo = cleanText(v.plateNo, vehicleNo);
+        const modelName = cleanText(v.modelName);
+        const existing = tx
+          .select()
+          .from(vehicles)
+          .where(or(eq(vehicles.vehicleNo, vehicleNo), eq(vehicles.plateNo, plateNo)))
+          .get();
         if (existing) {
           idMap.set(v.id, existing.id);
+          if (!existing.searchVehicleNo) {
+            tx.update(vehicles)
+              .set({
+                searchVehicleNo: normalizeArabicSearchText(existing.vehicleNo),
+                searchPlateNo: normalizeArabicSearchText(existing.plateNo),
+                searchModelName: normalizeArabicSearchText(existing.modelName),
+                updatedAt: now
+              })
+              .where(eq(vehicles.id, existing.id))
+              .run();
+          }
         } else {
-          tx.insert(vehicles).values(v).run();
-          idMap.set(v.id, v.id);
+          const id = v.id || createId();
+          tx.insert(vehicles).values({
+            id,
+            vehicleNo,
+            plateNo,
+            modelName,
+            type: cleanText(v.type),
+            ownership: v.ownership === "rented" ? "rented" : "owned",
+            rentalOwnerName: cleanText(v.rentalOwnerName),
+            status: "ACTIVE",
+            createdAt: v.createdAt || now,
+            updatedAt: v.updatedAt || now,
+            legacySource: v.legacySource || "IMPORT",
+            importedAt: now,
+            searchVehicleNo: normalizeArabicSearchText(vehicleNo),
+            searchPlateNo: normalizeArabicSearchText(plateNo),
+            searchModelName: normalizeArabicSearchText(modelName)
+          }).run();
+          idMap.set(v.id || id, id);
+          summary.createdVehicles++;
         }
       }
 
-      // 5. Process Grades
-      for (const g of data.grades) {
-        const existing = tx.select().from(concreteGrades).where(eq(concreteGrades.name, g.name)).get();
+      // 5. Process Grades (created automatically from the imported ayar column)
+      for (const g of data.grades ?? []) {
+        const name = cleanText(g?.name);
+        if (!name) {
+          continue;
+        }
+        const normalizedName = normalizeArabicSearchText(name);
+        const existing = tx
+          .select()
+          .from(concreteGrades)
+          .where(or(eq(concreteGrades.name, name), eq(concreteGrades.searchName, normalizedName)))
+          .get();
         if (existing) {
           idMap.set(g.id, existing.id);
+          if (!existing.searchName) {
+            tx.update(concreteGrades).set({ searchName: normalizedName, updatedAt: now }).where(eq(concreteGrades.id, existing.id)).run();
+          }
         } else {
-          tx.insert(concreteGrades).values(g).run();
-          idMap.set(g.id, g.id);
+          const id = g.id || createId();
+          const cementKg = Number(g.cementKgPerM3);
+          tx.insert(concreteGrades).values({
+            id,
+            name,
+            cementKgPerM3: Number.isFinite(cementKg) && cementKg > 0 ? Math.round(cementKg) : 350,
+            status: "ACTIVE",
+            createdAt: g.createdAt || now,
+            updatedAt: g.updatedAt || now,
+            legacySource: g.legacySource || "IMPORT",
+            importedAt: now,
+            searchName: normalizedName
+          }).run();
+          idMap.set(g.id || id, id);
+          summary.createdGrades++;
         }
       }
 
@@ -125,7 +278,7 @@ export class ImportRepository {
           .from(orders)
           .where(and(eq(orders.legacySource, o.legacySource), eq(orders.legacyOrderId, o.legacyOrderId)))
           .get();
-        
+
         // If not found, check by order number (unique constraint)
         if (!existing && o.orderNo) {
           existing = tx.select().from(orders).where(eq(orders.orderNo, o.orderNo)).get();
@@ -217,5 +370,7 @@ export class ImportRepository {
         .where(eq(importBatches.id, batchId))
         .run();
     });
+
+    return summary;
   }
 }

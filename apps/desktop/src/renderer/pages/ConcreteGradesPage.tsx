@@ -31,7 +31,7 @@ export function ConcreteGradesPage(): JSX.Element {
       canCreate={auth.has("settings.edit")}
       canEdit={auth.has("settings.edit")}
       canDisable={auth.has("settings.edit")}
-      canDelete={auth.has("settings.edit")}
+      canDelete={auth.isAdmin}
       deleteChannel="grades.delete"
     />
   );

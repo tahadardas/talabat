@@ -4,12 +4,21 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { ChevronLeft, ChevronRight, Edit, Plus, RefreshCw, Search, X } from "lucide-react";
 import { normalizeArabicSearchText } from "@ready-mix/domain";
 import { DataTable } from "../components/DataTable";
+import { FilterPanel } from "../components/FilterPanel";
 import { Button, Field, Input, Modal, PageTitle, Select, StatCard, Textarea } from "../components/ui";
 import { invokeApi } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { CementMovement, CementPurchase } from "../lib/types";
 
 const today = new Date().toISOString().slice(0, 10);
+
+const movementTypeLabels: Record<string, string> = {
+  PURCHASE: "شراء",
+  ORDER_POSTING: "ترحيل طلبية",
+  ORDER_UNPOSTING: "إلغاء ترحيل",
+  ADJUSTMENT: "تسوية",
+  LEGACY_IMPORT: "استيراد قديم"
+};
 
 export function CementStockPage(): JSX.Element {
   const auth = useAuth();
@@ -57,7 +66,7 @@ export function CementStockPage(): JSX.Element {
   };
 
   const purchaseMutation = useMutation({
-    mutationFn: (data: Record<string, string | number>) => invokeApi("cement.purchase", auth.token ?? undefined, data),
+    mutationFn: (data: Record<string, string | number>) => invokeApi("cement.purchase", auth.token ?? undefined, { ...data, unitPrice: 0 }),
     onSuccess: async () => {
       setPurchaseOpen(false);
       await invalidateCement();
@@ -66,7 +75,7 @@ export function CementStockPage(): JSX.Element {
 
   const updatePurchaseMutation = useMutation({
     mutationFn: (data: { id: string; values: Record<string, string | number> }) =>
-      invokeApi("cement.update", auth.token ?? undefined, data),
+      invokeApi("cement.update", auth.token ?? undefined, { id: data.id, values: { ...data.values, unitPrice: 0 } }),
     onSuccess: async () => {
       setEditingPurchase(null);
       await invalidateCement();
@@ -102,7 +111,7 @@ export function CementStockPage(): JSX.Element {
       if (purchaseToDate && purchase.purchaseDate > purchaseToDate) return false;
       if (!normalizedSearch) return true;
       return normalizeArabicSearchText(
-        [purchase.purchaseDate, purchase.supplierName, purchase.quantityKg, purchase.unitPrice, purchase.notes].join(" ")
+        [purchase.purchaseDate, purchase.supplierName, purchase.quantityKg, purchase.notes].join(" ")
       ).includes(normalizedSearch);
     });
   }, [purchaseFromDate, purchaseSearch, purchaseToDate, purchases.data]);
@@ -139,8 +148,8 @@ export function CementStockPage(): JSX.Element {
 
   const movementColumns: Array<ColumnDef<CementMovement>> = [
     { header: "التاريخ", accessorKey: "occurredAt" },
-    { header: "الاتجاه", accessorKey: "direction" },
-    { header: "النوع", accessorKey: "movementType" },
+    { header: "الاتجاه", accessorKey: "direction", cell: ({ row }) => (row.original.direction === "IN" ? "وارد" : "صادر") },
+    { header: "النوع", accessorKey: "movementType", cell: ({ row }) => movementTypeLabels[row.original.movementType] ?? row.original.movementType },
     { header: "الكمية كغ", accessorKey: "quantityKg" },
     { header: "ملاحظات", accessorKey: "notes" }
   ];
@@ -149,7 +158,6 @@ export function CementStockPage(): JSX.Element {
     { header: "التاريخ", accessorKey: "purchaseDate" },
     { header: "المورد", accessorKey: "supplierName" },
     { header: "الكمية كغ", accessorKey: "quantityKg" },
-    { header: "سعر الوحدة", accessorKey: "unitPrice" },
     { header: "ملاحظات", accessorKey: "notes" },
     {
       id: "actions",
@@ -188,7 +196,7 @@ export function CementStockPage(): JSX.Element {
           </>
         }
       />
-      <div className="mb-4 grid grid-cols-4 gap-4">
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard title="رصيد الإسمنت كغ" value={balance.data ?? 0} />
       </div>
 
@@ -200,7 +208,12 @@ export function CementStockPage(): JSX.Element {
             تحديث
           </Button>
         </div>
-        <div className="mb-3 grid grid-cols-[minmax(220px,1fr)_180px_180px_auto] items-end gap-3">
+        <FilterPanel
+          className="mb-3 rounded-lg border border-line bg-slate-50/60"
+          filtersActive={Boolean(purchaseSearch || purchaseFromDate || purchaseToDate)}
+          summary={<span className="text-xs font-semibold text-slate-500">النتائج: {filteredPurchases.length}</span>}
+        >
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(220px,1fr)_180px_180px_auto]">
           <Field label="بحث">
             <div className="relative">
               <Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -231,7 +244,7 @@ export function CementStockPage(): JSX.Element {
             مسح
           </Button>
         </div>
-        <div className="mb-2 text-xs font-semibold text-slate-500">النتائج المعروضة: {filteredPurchases.length}</div>
+        </FilterPanel>
         <DataTable
           data={paginatedPurchases}
           columns={purchaseColumns}
@@ -301,7 +314,12 @@ export function CementStockPage(): JSX.Element {
             تحديث
           </Button>
         </div>
-        <div className="mb-3 grid grid-cols-[minmax(220px,1fr)_160px_160px_150px_190px_auto] items-end gap-3">
+        <FilterPanel
+          className="mb-3 rounded-lg border border-line bg-slate-50/60"
+          filtersActive={Boolean(movementSearch || movementFromDate || movementToDate || movementDirection || movementType)}
+          summary={<span className="text-xs font-semibold text-slate-500">النتائج: {filteredMovements.length}</span>}
+        >
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-[minmax(220px,1fr)_160px_160px_150px_190px_auto]">
           <Field label="بحث">
             <div className="relative">
               <Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -349,7 +367,7 @@ export function CementStockPage(): JSX.Element {
             مسح
           </Button>
         </div>
-        <div className="mb-2 text-xs font-semibold text-slate-500">النتائج المعروضة: {filteredMovements.length}</div>
+        </FilterPanel>
         <DataTable data={paginatedMovements} columns={movementColumns} />
         {totalMovementPages > 1 && (
           <div className="mt-3 flex items-center justify-between border-t border-line pt-3 px-1">
@@ -412,7 +430,6 @@ export function CementStockPage(): JSX.Element {
           { name: "supplierName", label: "المورد", type: "text", defaultValue: "" },
           { name: "purchaseDate", label: "التاريخ", type: "date", defaultValue: today },
           { name: "quantityKg", label: "الكمية كغ", type: "number", defaultValue: 1 },
-          { name: "unitPrice", label: "سعر الوحدة", type: "number", defaultValue: 0 },
           { name: "notes", label: "ملاحظات", type: "textarea", defaultValue: "" }
         ]}
         onSubmit={(values) => purchaseMutation.mutate(values)}
@@ -428,7 +445,6 @@ export function CementStockPage(): JSX.Element {
             { name: "supplierName", label: "المورد", type: "text", defaultValue: editingPurchase.supplierName },
             { name: "purchaseDate", label: "التاريخ", type: "date", defaultValue: editingPurchase.purchaseDate },
             { name: "quantityKg", label: "الكمية كغ", type: "number", defaultValue: editingPurchase.quantityKg },
-            { name: "unitPrice", label: "سعر الوحدة", type: "number", defaultValue: editingPurchase.unitPrice },
             { name: "notes", label: "ملاحظات", type: "textarea", defaultValue: editingPurchase.notes }
           ]}
           onSubmit={(values) => updatePurchaseMutation.mutate({ id: editingPurchase.id, values })}

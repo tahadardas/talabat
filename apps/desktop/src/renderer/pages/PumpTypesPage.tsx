@@ -28,6 +28,8 @@ export function PumpTypesPage(): JSX.Element {
       ]}
       canCreate={auth.has("settings.edit")}
       canEdit={auth.has("settings.edit")}
+      canDelete={auth.isAdmin}
+      deleteChannel="pump_types.delete"
       canDisable={auth.has("settings.edit")}
     />
   );
